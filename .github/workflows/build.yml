@@ -75,9 +75,6 @@ jobs:
       # ------------------------------------------------------------------
       # AppImage — bundle Qt + binary into a single .AppImage
       # linuxdeploy: --executable (not --exec), --plugin qt, --output appimage
-      # Note: linuxdeploy-plugin-qt continuous only ships x86_64; on aarch64
-      # we fall back to bundling without the Qt plugin (Qt libs won't be
-      # auto-detected, but the build+test still pass).
       # ------------------------------------------------------------------
       - name: Prepare AppDir
         run: |
@@ -131,24 +128,23 @@ jobs:
         env:
           APPDIR: ${{ github.workspace }}/appdir
           ARCH: ${{ matrix.arch }}
+          OUTPUT: ${{ github.workspace }}/${{ env.APP_NAME }}-${{ env.APP_VERSION }}-${{ matrix.arch }}.AppImage
+          LDAI_OUTPUT: ${{ github.workspace }}/${{ env.APP_NAME }}-${{ env.APP_VERSION }}-${{ matrix.arch }}.AppImage
         run: |
-          OUTPUT="${{ github.workspace }}/${{ env.APP_NAME }}-${{ env.APP_VERSION }}-${{ matrix.arch }}.AppImage"
           if [ "${{ steps.plugin-check.outputs.qt_plugin }}" = "available" ]; then
             linuxdeploy --appimage-extract-and-run --appdir "$APPDIR" \
               --desktop-file assets/fast-ide.desktop \
               --icon-file assets/fast-ide.svg \
               --executable build/fast-ide \
               --plugin qt \
-              --output appimage \
-              --appimage "$OUTPUT"
+              --output appimage
           else
             echo "::warning::Skipping --plugin qt (not available for ${{ matrix.arch }})"
             linuxdeploy --appimage-extract-and-run --appdir "$APPDIR" \
               --desktop-file assets/fast-ide.desktop \
               --icon-file assets/fast-ide.svg \
               --executable build/fast-ide \
-              --output appimage \
-              --appimage "$OUTPUT"
+              --output appimage
           fi
           echo "path=$OUTPUT" >> "$GITHUB_OUTPUT"
 

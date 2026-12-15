@@ -152,24 +152,23 @@ jobs:
         if: matrix.kind == 'linux'
         env:
           APPDIR: ${{ github.workspace }}/appdir
+          LDAI_OUTPUT: ${{ github.workspace }}/${{ env.APP_NAME }}-${{ env.APP_VERSION }}-${{ matrix.arch }}.AppImage
         run: |
-          OUTPUT="${{ github.workspace }}/${{ env.APP_NAME }}-${{ env.APP_VERSION }}-${{ matrix.arch }}.AppImage"
+          OUTPUT="$LDAI_OUTPUT"
           if [ "${{ steps.plugin-check.outputs.qt_plugin }}" = "available" ]; then
             linuxdeploy --appimage-extract-and-run --appdir "$APPDIR" \
               --desktop-file assets/fast-ide.desktop \
               --icon-file assets/fast-ide.svg \
               --executable build/fast-ide \
               --plugin qt \
-              --output appimage \
-              --appimage "$OUTPUT"
+              --output appimage
           else
             echo "::warning::Skipping --plugin qt (not available for ${{ matrix.arch }})"
             linuxdeploy --appimage-extract-and-run --appdir "$APPDIR" \
               --desktop-file assets/fast-ide.desktop \
               --icon-file assets/fast-ide.svg \
               --executable build/fast-ide \
-              --output appimage \
-              --appimage "$OUTPUT"
+              --output appimage
           fi
           echo "APPIMAGE_PATH=$OUTPUT" >> "$GITHUB_ENV"
 

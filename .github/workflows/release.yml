@@ -222,3 +222,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release upload "${{ env.RELEASE_TAG }}" "${{ env.APP_NAME }}-${{ env.APP_VERSION }}-${{ matrix.arch }}.AppImage" --clobber
+          cp build/libfastide-plugin-rust.so "fastide-plugin-rust-${{ env.APP_VERSION }}-${{ matrix.arch }}.so"
+          gh release upload "${{ env.RELEASE_TAG }}" "fastide-plugin-rust-${{ env.APP_VERSION }}-${{ matrix.arch }}.so" --clobber
+      - name: Upload Windows plugin to release
+        if: matrix.kind == 'windows'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          Copy-Item "build/Release/fastide-plugin-rust.dll" "fastide-plugin-rust-${{ env.APP_VERSION }}-${{ matrix.arch }}.dll"
+          gh release upload "${{ env.RELEASE_TAG }}" "fastide-plugin-rust-${{ env.APP_VERSION }}-${{ matrix.arch }}.dll" --clobber

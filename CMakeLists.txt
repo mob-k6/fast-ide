@@ -54,8 +54,10 @@ install(TARGETS fast-ide RUNTIME DESTINATION bin)
 install(FILES assets/fast-ide.svg DESTINATION share/icons/hicolor/scalable/apps)
 install(FILES assets/fast-ide.desktop DESTINATION share/applications)
 
-# Example shared-library plugin (.so); the single fast-ide binary dlopens it.
-add_library(fastide-plugin-rust SHARED plugins/rust_language.c)
+# Example shared-library plugin (.so/.dll/.dylib); the single fast-ide binary
+# dlopens it. Built through the portable plugin SDK helper.
+include(${CMAKE_SOURCE_DIR}/cmake/FastIdePlugin.cmake)
+fastide_add_plugin(fastide-plugin-rust SOURCES plugins/rust_language.c)
 
 enable_testing()
 add_executable(fast-ide-bridge-test

@@ -1,6 +1,11 @@
 name: Release
 
 on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
   release:
     types: [ published ]
 
@@ -11,7 +16,8 @@ env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: "-D warnings"
   APP_NAME: fast-ide
-  APP_VERSION: ${{ github.event.release.tag_name }}
+  APP_VERSION: ${{ inputs.tag || github.event.release.tag_name }}
+  RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
   # Runners have no FUSE; AppImages (linuxdeploy and the Qt plugin it spawns)
   # must extract themselves instead of mounting.
   APPIMAGE_EXTRACT_AND_RUN: 1
@@ -202,10 +208,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          gh release upload "${{ github.event.release.tag_name }}" "${{ env.APP_NAME }}-${{ env.APP_VERSION }}-${{ matrix.arch }}-win.zip" --clobber
+          gh release upload "${{ env.RELEASE_TAG }}" "${{ env.APP_NAME }}-${{ env.APP_VERSION }}-${{ matrix.arch }}-win.zip" --clobber
       - name: Upload Linux asset to release
         if: matrix.kind == 'linux'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release upload "${{ github.event.release.tag_name }}" "${{ env.APP_NAME }}-${{ env.APP_VERSION }}-${{ matrix.arch }}.AppImage" --clobber
+          gh release upload "${{ env.RELEASE_TAG }}" "${{ env.APP_NAME }}-${{ env.APP_VERSION }}-${{ matrix.arch }}.AppImage" --clobber

@@ -17,6 +17,8 @@ permissions:
 jobs:
   tag:
     runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.next.outputs.tag }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -24,6 +26,7 @@ jobs:
           fetch-depth: 0
 
       - name: Create next version tag and release
+        id: next
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -44,3 +47,12 @@ jobs:
           git tag "$next"
           git push origin "$next"
           gh release create "$next" --title "$next" --generate-notes
+          echo "tag=$next" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: tag
+    uses: ./.github/workflows/release.yml
+    permissions:
+      contents: write
+    with:
+      tag: ${{ needs.tag.outputs.tag }}

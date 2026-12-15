@@ -84,10 +84,10 @@ jobs:
       - name: Download linuxdeploy + Qt plugin
         run: |
           mkdir -p tools
-          curl -Lsf tools/linuxdeploy \
+          curl -Lsf -o tools/linuxdeploy \
             "https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-${{ matrix.linuxdeploy_arch }}.AppImage" \
             || { echo "::warning::linuxdeploy not available for ${{ matrix.linuxdeploy_arch }}"; touch tools/linuxdeploy; }
-          curl -Lsf tools/linuxdeploy-plugin-qt \
+          curl -Lsf -o tools/linuxdeploy-plugin-qt \
             "https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-${{ matrix.linuxdeploy_arch }}.AppImage" \
             || { echo "::warning::linuxdeploy-plugin-qt not available for ${{ matrix.linuxdeploy_arch }}"; touch tools/linuxdeploy-plugin-qt; }
           chmod +x tools/linuxdeploy tools/linuxdeploy-plugin-qt 2>/dev/null || true
@@ -154,7 +154,7 @@ jobs:
           name: fast-ide-linux-${{ matrix.arch }}-appimage
           path: ${{ steps.appimage.outputs.path }}
           retention-days: 7
-        if: always()
+        if: success()
 
   # ------------------------------------------------------------------
   # Windows — x86_64 and arm64 .exe + zip (native runners)

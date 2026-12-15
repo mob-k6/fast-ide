@@ -38,6 +38,7 @@ class QTextBrowser;
 class QTimer;
 class QToolBar;
 class QTreeView;
+class QUrl;
 class QVBoxLayout;
 
 class MainWindow : public QMainWindow
@@ -137,6 +138,9 @@ private:
                                  const QString &sha256);
     // Install a plugin/theme file the user picked from disk, then refresh.
     void loadPluginFile(const QString &path);
+    // Install a plugin from a GitHub file/release/repository link.
+    void loadPluginFromUrl(const QString &url);
+    void downloadPluginUrl(const QUrl &url, const QString &fileNameHint);
     int motionMs(int durationMs) const { return m_animationsEnabled ? durationMs : 0; }
     QString pluginReport() const;
     void showStatus(const QString &text, int ms = 3000);

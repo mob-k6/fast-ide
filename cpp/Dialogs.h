@@ -167,6 +167,7 @@ public:
 signals:
     void reloadRequested();
     void loadPluginFileRequested(const QString &path);
+    void loadPluginUrlRequested(const QString &url);
 
 private:
     QPlainTextEdit *m_report = nullptr;

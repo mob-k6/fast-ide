@@ -12,6 +12,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QGroupBox>
+#include <QInputDialog>
 #include <QLabel>
 #include <QAction>
 #include <QLineEdit>
@@ -322,8 +323,22 @@ PluginsDialog::PluginsDialog(const QString &report, QWidget *parent)
             emit loadPluginFileRequested(path);
     });
 
+    auto *loadLink = new QPushButton(QStringLiteral("Load from GitHub Link..."), this);
+    loadLink->setToolTip(QStringLiteral("Install a plugin from a GitHub raw file, release asset, "
+                                        "or repository (latest release) link"));
+    connect(loadLink, &QPushButton::clicked, this, [this] {
+        bool ok = false;
+        const QString url = QInputDialog::getText(
+            this, QStringLiteral("Load plugin from GitHub link"),
+            QStringLiteral("Paste a GitHub file, release asset, or repository URL:"),
+            QLineEdit::Normal, QString(), &ok);
+        if (ok && !url.trimmed().isEmpty())
+            emit loadPluginUrlRequested(url.trimmed());
+    });
+
     auto *row = new QHBoxLayout;
     row->addWidget(load);
+    row->addWidget(loadLink);
     row->addStretch(1);
     row->addWidget(reload);
 

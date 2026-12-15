@@ -63,11 +63,58 @@
 #include "Motion.h"
 #include "Theme.h"
 #include "MainWindowInternal.h"
+#include <QTemporaryFile>
 
 using mwdetail::displayPath;
 using mwdetail::editorIn;
 using mwdetail::isMarkdownPath;
 using mwdetail::shortcut;
+
+namespace
+{
+// Accept the links users actually paste: a github.com blob page URL becomes
+// the raw file URL; a bare host/path gets https://. Release-asset URLs pass
+// through (the redirect to the download CDN is followed via pluginRequest).
+QString normalizeGitHubUrl(const QString &input)
+{
+    QString url = input.trimmed();
+    if (!url.contains(QStringLiteral("://")) && !url.startsWith(QStringLiteral("github.com"), Qt::CaseInsensitive))
+        return url;
+    if (!url.contains(QStringLiteral("://")))
+        url = QStringLiteral("https://") + url;
+    const QUrl parsed(url);
+    const QString host = parsed.host().toLower();
+    if (host == QLatin1String("github.com") || host == QLatin1String("www.github.com")) {
+        const QStringList parts = parsed.path().split(QLatin1Char('/'), Qt::SkipEmptyParts);
+        if (parts.size() >= 5 && parts.at(2) == QLatin1String("blob")) {
+            QString raw = QStringLiteral("https://raw.githubusercontent.com/")
+                + parts.at(0) + QLatin1Char('/') + parts.at(1) + QLatin1Char('/')
+                + parts.mid(3).join(QLatin1Char('/'));
+            if (parsed.hasFragment())
+                raw += QLatin1Char('#') + parsed.fragment();
+            return raw;
+        }
+    }
+    return url;
+}
+
+QNetworkRequest pluginRequest(const QUrl &url)
+{
+    QNetworkRequest request(url);
+    // GitHub release assets 302-redirect to a signed CDN URL.
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                         QNetworkRequest::NoLessSafeRedirectPolicy);
+    request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Fast-IDE"));
+    return request;
+}
+
+bool isPluginAssetName(const QString &name)
+{
+    const QString lower = name.toLower();
+    return lower.endsWith(QStringLiteral(".json")) || lower.endsWith(QStringLiteral(".so"))
+        || lower.endsWith(QStringLiteral(".dll")) || lower.endsWith(QStringLiteral(".dylib"));
+}
+} // namespace
 
 void MainWindow::showMarketplace()
 {
@@ -76,7 +123,8 @@ void MainWindow::showMarketplace()
         ? QStringList{ m_plugins.user_plugin_dir() }
         : m_pluginDirectories;
     for (const QString &dir : dirs) {
-        const QStringList files = QDir(dir).entryList({ QStringLiteral("*.so"), QStringLiteral("*.json") },
+        const QStringList files = QDir(dir).entryList({ QStringLiteral("*.so"), QStringLiteral("*.dll"),
+                                                        QStringLiteral("*.dylib"), QStringLiteral("*.json") },
                                                       QDir::Files);
         for (const QString &file : files)
             installed.append(file);
@@ -100,7 +148,8 @@ void MainWindow::showMarketplace()
             });
 
     if (!m_marketplaceIndex.isEmpty()) {
-        QNetworkReply *reply = m_net->get(QNetworkRequest(QUrl(m_marketplaceIndex)));
+        const QString indexUrl = normalizeGitHubUrl(m_marketplaceIndex);
+        QNetworkReply *reply = m_net->get(pluginRequest(QUrl(indexUrl)));
         connect(reply, &QNetworkReply::finished, this, [this, reply, &dialog] {
             reply->deleteLater();
             if (reply->error() != QNetworkReply::NoError) {
@@ -108,7 +157,16 @@ void MainWindow::showMarketplace()
                              true);
                 return;
             }
-            const QJsonArray entries = QJsonDocument::fromJson(reply->readAll()).array();
+            const QByteArray data = reply->readAll();
+            const QJsonDocument document = QJsonDocument::fromJson(data);
+            if (!document.isArray()) {
+                appendOutput(QStringLiteral("Marketplace index is not a JSON array (did you paste a "
+                                            "GitHub web page instead of a raw file link?): %1\n")
+                                 .arg(QString::fromUtf8(data.left(80)).simplified()),
+                             true);
+                return;
+            }
+            const QJsonArray entries = document.array();
             if (!entries.isEmpty())
                 dialog.addEntries(entries);
         });
@@ -241,7 +299,7 @@ void MainWindow::installMarketplaceEntry(const QString &name, const QString &kin
     }
     appendOutput(QStringLiteral("Downloading plugin \"%1\" ...\n").arg(name));
     m_bottom->setCurrentWidget(m_outputPage);
-    QNetworkReply *reply = m_net->get(QNetworkRequest(QUrl(url)));
+    QNetworkReply *reply = m_net->get(pluginRequest(QUrl(url)));
     connect(reply, &QNetworkReply::downloadProgress, this,
             [this, reply](qint64 received, qint64 total) {
                 if (received > 50 * 1024 * 1024) {
@@ -383,6 +441,119 @@ void MainWindow::loadPluginFile(const QString &path)
                             QString::fromUtf8(bytes), sha);
 }
 
+void MainWindow::downloadPluginUrl(const QUrl &url, const QString &fileNameHint)
+{
+    if (url.scheme() != QLatin1String("https")) {
+        appendOutput(QStringLiteral("Refusing non-HTTPS plugin link: %1\n").arg(url.toString()), true);
+        showStatus(QStringLiteral("Plugin links must use https://"), 4000);
+        return;
+    }
+    appendOutput(QStringLiteral("Downloading plugin from %1 ...\n").arg(url.toString()));
+    QNetworkReply *reply = m_net->get(pluginRequest(url));
+    connect(reply, &QNetworkReply::downloadProgress, this,
+            [reply](qint64 received, qint64) {
+                if (received > 50 * 1024 * 1024)
+                    reply->abort();
+            });
+    connect(reply, &QNetworkReply::finished, this, [this, reply, url, fileNameHint] {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError) {
+            appendOutput(QStringLiteral("Plugin download failed: %1\n").arg(reply->errorString()), true);
+            showStatus(QStringLiteral("Plugin download failed"), 4000);
+            return;
+        }
+        const QByteArray data = reply->readAll();
+        if (data.size() > 50 * 1024 * 1024) {
+            appendOutput(QStringLiteral("Plugin download too large; refusing.\n"), true);
+            return;
+        }
+        const QString head = QString::fromUtf8(data.left(64)).trimmed().toLower();
+        if (head.startsWith(QStringLiteral("<!doctype")) || head.startsWith(QStringLiteral("<html"))) {
+            appendOutput(QStringLiteral("That link is a web page, not a plugin file. Copy the raw "
+                                        "file link or a release asset (download) link instead.\n"),
+                         true);
+            showStatus(QStringLiteral("That GitHub link points to a web page, not a file"), 5000);
+            return;
+        }
+        QString fileName = fileNameHint.isEmpty() ? QFileInfo(url.path()).fileName() : fileNameHint;
+        if (fileName.isEmpty())
+            fileName = QStringLiteral("downloaded-plugin.json");
+        QTemporaryFile temp(QDir::tempPath() + QStringLiteral("/fastide-plugin-XXXXXX-") + fileName);
+        if (!temp.open() || temp.write(data) != data.size()) {
+            appendOutput(QStringLiteral("Failed to stage downloaded plugin.\n"), true);
+            return;
+        }
+        temp.flush();
+        temp.close();
+        loadPluginFile(temp.fileName());
+    });
+}
+
+void MainWindow::loadPluginFromUrl(const QString &rawUrl)
+{
+    const QString url = normalizeGitHubUrl(rawUrl);
+    if (url.isEmpty())
+        return;
+    const QUrl parsed(url);
+    const QStringList parts = parsed.path().split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    const bool github = parsed.host().toLower() == QLatin1String("github.com")
+        || parsed.host().toLower() == QLatin1String("www.github.com");
+
+    if (github && parts.size() == 2) {
+        // Repository page: offer the latest release's plugin assets.
+        const QUrl api(QStringLiteral("https://api.github.com/repos/%1/%2/releases/latest")
+                           .arg(parts.at(0), parts.at(1)));
+        appendOutput(QStringLiteral("Looking up latest release of %1/%2 ...\n")
+                         .arg(parts.at(0), parts.at(1)));
+        QNetworkReply *reply = m_net->get(pluginRequest(api));
+        connect(reply, &QNetworkReply::finished, this, [this, reply] {
+            reply->deleteLater();
+            if (reply->error() != QNetworkReply::NoError) {
+                appendOutput(QStringLiteral("GitHub API lookup failed: %1\nHint: open the "
+                                            "repository's Releases page and copy a download link.\n")
+                                 .arg(reply->errorString()),
+                             true);
+                showStatus(QStringLiteral("Could not look up repository releases"), 5000);
+                return;
+            }
+            const QJsonArray assets = QJsonDocument::fromJson(reply->readAll())
+                                          .object()
+                                          .value(QStringLiteral("assets"))
+                                          .toArray();
+            QStringList names;
+            QHash<QString, QString> urlByName;
+            for (const QJsonValue &value : assets) {
+                const QJsonObject asset = value.toObject();
+                const QString name = asset.value(QStringLiteral("name")).toString();
+                const QString downloadUrl =
+                    asset.value(QStringLiteral("browser_download_url")).toString();
+                if (isPluginAssetName(name) && !downloadUrl.isEmpty()) {
+                    names.append(name);
+                    urlByName.insert(name, downloadUrl);
+                }
+            }
+            if (names.isEmpty()) {
+                appendOutput(QStringLiteral("No plugin assets (.json/.so/.dll/.dylib) in the latest release.\n"),
+                             true);
+                showStatus(QStringLiteral("No plugin files in the latest release"), 5000);
+                return;
+            }
+            QString chosen = names.first();
+            if (names.size() > 1) {
+                bool ok = false;
+                chosen = QInputDialog::getItem(this, QStringLiteral("Select plugin asset"),
+                                               QStringLiteral("Latest release assets:"), names, 0, false, &ok);
+                if (!ok || chosen.isEmpty())
+                    return;
+            }
+            downloadPluginUrl(QUrl(urlByName.value(chosen)), chosen);
+        });
+        return;
+    }
+
+    downloadPluginUrl(parsed, QFileInfo(parsed.path()).fileName());
+}
+
 void MainWindow::loadProjectConfig()
 {
     m_projectLanguages.clear();
@@ -472,6 +643,9 @@ void MainWindow::showPlugins()
         refreshThemes();
         applyTheme();
         dialog.setReport(pluginReport());
+    });
+    connect(&dialog, &PluginsDialog::loadPluginUrlRequested, this, [this](const QString &url) {
+        loadPluginFromUrl(url);
     });
     connect(&dialog, &PluginsDialog::loadPluginFileRequested, this, [this, &dialog](const QString &path) {
         loadPluginFile(path);

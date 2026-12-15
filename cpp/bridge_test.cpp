@@ -306,8 +306,17 @@ while True:
         editor.showLocalCompletions();
         auto *completer = editor.findChild<QCompleter *>();
         check(completer && completer->popup()
-                               && completer->popup()->isVisible(),
+                               && completer->popup()->isVisible()
+                               && completer->popup()->width() > 100,
               "local completion popup shows");
+        completer->popup()->hide();
+
+        // Long LSP labels must widen the popup past the default offer width.
+        editor.showExternalCompletions(
+            { { QStringLiteral("aVeryLongCompletionCandidateNameThatExceedsWidth"),
+                QStringLiteral("aVeryLongCompletionCandidateNameThatExceedsWidth"), QString() } });
+        check(completer && completer->popup() && completer->popup()->width() > 320,
+              "long completion labels widen popup");
         completer->popup()->hide();
 
         // Hover: a button-less mouse move over the viewport must emit the

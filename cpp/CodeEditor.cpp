@@ -570,10 +570,20 @@ void CodeEditor::showCompletions(const QStringList &displayWords)
     while (start > 0 && (text.at(start - 1).isLetterOrNumber() || text.at(start - 1) == QLatin1Char('_')))
         --start;
     m_completer->setCompletionPrefix(text.mid(start, position - start));
-    m_completer->complete(cursorRect());
-    if (auto *popup = m_completer->popup();
-        popup && m_completer->completionModel()->rowCount() > 0)
-        popup->setCurrentIndex(m_completer->completionModel()->index(0, 0));
+    // cursorRect() is only as wide as the cursor itself (2px): the popup
+    // inherits that width and collapses to a line. Offer a wide rect so
+    // the completer sizes the popup to its longest item.
+    QRect rect = cursorRect();
+    rect.setWidth(qMax(rect.width(), 320));
+    m_completer->complete(rect);
+    if (auto *popup = m_completer->popup()) {
+        int widest = 0;
+        for (const QString &word : displayWords)
+            widest = qMax(widest, fontMetrics().horizontalAdvance(word));
+        popup->setMinimumWidth(qBound(200, widest + 28, 560));
+        if (m_completer->completionModel()->rowCount() > 0)
+            popup->setCurrentIndex(m_completer->completionModel()->index(0, 0));
+    }
 }
 
 void CodeEditor::startMacroRecording()

@@ -228,7 +228,14 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item "build/Release/${{ env.APP_NAME }}.exe" dist/
-          & "$env:QT_PREFIX\bin\windeployqt.exe" --release --no-translations "dist/${{ env.APP_NAME }}.exe"
+          if ($env:QT_HOST_PATH) {
+            # cross-compiled Qt ships no windeployqt: copy target runtime manually
+            Copy-Item "$env:QT_PREFIX\bin\*.dll" dist/ -Force
+            New-Item -ItemType Directory -Force dist/platforms | Out-Null
+            Copy-Item "$env:QT_PREFIX\plugins\platforms\qwindows.dll" dist/platforms/ -Force
+          } else {
+            & "$env:QT_PREFIX\bin\windeployqt.exe" --release --no-translations "dist/${{ env.APP_NAME }}.exe"
+          }
           Compress-Archive -Path "dist/*" `
             -DestinationPath "${{ env.APP_NAME }}-${{ env.APP_VERSION }}-${{ matrix.arch }}-win.zip"
 

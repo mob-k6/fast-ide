@@ -63,6 +63,14 @@ QString displayPath(const QString &path)
     return QDir::toNativeSeparators(path);
 }
 
+// Markdown/MDX files get a Preview button in their editor breadcrumb bar.
+bool isMarkdownPath(const QString &path)
+{
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    return suffix == QLatin1String("md") || suffix == QLatin1String("markdown")
+        || suffix == QLatin1String("mdx");
+}
+
 // Editor pages are wrapped (breadcrumb + editor); unwrap here.
 CodeEditor *editorIn(QWidget *page)
 {
@@ -1346,6 +1354,11 @@ void MainWindow::togglePreview(bool on)
     if (!m_previewDock)
         return;
     m_previewDock->setVisible(on);
+    // Keep every tab's Preview button in sync with the dock.
+    for (int index = 0; index < m_tabs->count(); ++index) {
+        QWidget *page = m_tabs->widget(index);
+        updateBreadcrumb(page, editorIn(page));
+    }
     if (on) {
         refreshPreview();
         Motion::fadeIn(m_preview, motionMs(160));
@@ -1455,12 +1468,29 @@ CodeEditor *MainWindow::createEditor(const QString &path, const QString &text)
     pageLayout->setSpacing(0);
     auto *breadcrumbBar = new QWidget(page);
     breadcrumbBar->setObjectName(QStringLiteral("BreadcrumbBar"));
-    breadcrumbBar->setFixedHeight(22);
+    breadcrumbBar->setFixedHeight(28);
     auto *breadcrumbLayout = new QHBoxLayout(breadcrumbBar);
     breadcrumbLayout->setContentsMargins(0, 0, 0, 0);
     auto *breadcrumbLabel = new QLabel(breadcrumbBar);
     breadcrumbLabel->setObjectName(QStringLiteral("BreadcrumbLabel"));
     breadcrumbLayout->addWidget(breadcrumbLabel);
+    breadcrumbLayout->addStretch(1);
+
+    auto *previewButton = new QToolButton(breadcrumbBar);
+    previewButton->setObjectName(QStringLiteral("MarkdownPreviewButton"));
+    previewButton->setIcon(Icons::get({ QStringLiteral("eye-open"), QStringLiteral("view-preview"),
+                                        QStringLiteral("document-preview") },
+                                       QStyle::SP_FileDialogDetailedView));
+    previewButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    previewButton->setText(QStringLiteral("Preview"));
+    previewButton->setToolTip(QStringLiteral("Toggle rendered Markdown/MDX preview (Ctrl+Shift+V)"));
+    previewButton->setCursor(Qt::PointingHandCursor);
+    previewButton->setCheckable(true);
+    previewButton->setVisible(isMarkdownPath(editor->fileName()));
+    connect(previewButton, &QToolButton::clicked, this,
+            [this](bool on) { togglePreview(on); });
+    breadcrumbLayout->addWidget(previewButton);
+
     pageLayout->addWidget(breadcrumbBar);
     pageLayout->addWidget(editor, 1);
 
@@ -1492,8 +1522,15 @@ void MainWindow::updateTabTitles()
 
 void MainWindow::updateBreadcrumb(QWidget *page, CodeEditor *editor)
 {
+    if (!editor)
+        return;
+    if (auto *button = page ? page->findChild<QToolButton *>(QStringLiteral("MarkdownPreviewButton"))
+                             : nullptr) {
+        button->setVisible(isMarkdownPath(editor->fileName()));
+        button->setChecked(m_previewDock && m_previewDock->isVisible());
+    }
     auto *label = page ? page->findChild<QLabel *>(QStringLiteral("BreadcrumbLabel")) : nullptr;
-    if (!label || !editor)
+    if (!label)
         return;
     const QString path = editor->fileName();
     if (path.isEmpty()) {

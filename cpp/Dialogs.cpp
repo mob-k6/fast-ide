@@ -481,6 +481,7 @@ void SettingsDialog::buildPalettePage(QTabWidget *tabs)
         page);
     note->setObjectName(QStringLiteral("HintLabel"));
     note->setWordWrap(true);
+    layout->addWidget(note);
 
     auto addGroup = [this, layout, page](const QString &title, int first, int last) {
         auto *group = new QGroupBox(title, page);

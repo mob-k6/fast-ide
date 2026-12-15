@@ -140,6 +140,8 @@ CodeEditor *MainWindow::createEditor(const QString &path, const QString &text)
         }
         m_lsp.change_file(editor->fileName(), editor->toPlainText());
         m_lsp.completion(editor->fileName(), line, column);
+        // Instant feedback: local words now, LSP items replace them on reply.
+        editor->showLocalCompletions();
     });
     connect(editor, &CodeEditor::paletteDropRequested, this,
             [this, editor](const QString &itemJson, int line, int column) {

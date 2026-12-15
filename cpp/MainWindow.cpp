@@ -178,10 +178,18 @@ MainWindow::MainWindow(QWidget *parent)
     connect(&m_lsp, &python_ide::LspClient::rename_result, this, &MainWindow::onRenameResult);
     connect(&m_lsp, &python_ide::LspClient::server_message, this,
             [this](const QString &text) {
-                if (!text.trimmed().isEmpty())
+                if (!text.trimmed().isEmpty()) {
                     showStatus(text.left(220), 6000);
+                    // Keep server errors visible past the transient status
+                    // text, in the Output panel where they can be read.
+                    if (text.startsWith(QStringLiteral("[lsp]"))
+                        || text.contains(QStringLiteral("failed"), Qt::CaseInsensitive)
+                        || text.contains(QStringLiteral("Cannot start"), Qt::CaseInsensitive))
+                        appendOutput(text + QLatin1Char('\n'), true);
+                }
             });
-    connect(&m_lsp, &python_ide::LspClient::exited, this, [this](int) {
+    connect(&m_lsp, &python_ide::LspClient::exited, this, [this](int code) {
+        appendOutput(QStringLiteral("LSP server exited (code %1).\n").arg(code), code != 0);
         m_lspRunning = false;
         m_lspLanguageId.clear();
         m_lspOpenDocs.clear();

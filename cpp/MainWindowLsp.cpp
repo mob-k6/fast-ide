@@ -231,8 +231,12 @@ void MainWindow::ensureLspServer()
     }
 
     stopLspServer();
-    const QString root = m_projectRoot.isEmpty() ? QFileInfo(editor->fileName()).absolutePath()
-                                                 : m_projectRoot;
+    QString root = m_projectRoot.isEmpty() ? QFileInfo(editor->fileName()).absolutePath()
+                                           : m_projectRoot;
+    // A loose file opened from $HOME must not make $HOME the workspace root:
+    // servers would try to index the whole home directory.
+    if (QDir(root).absolutePath() == QDir::homePath())
+        root = QFileInfo(editor->fileName()).absolutePath();
     m_lsp.start(command, root);
     m_lspRunning = true;
     m_lspLanguageId = language->id;
@@ -381,9 +385,8 @@ void MainWindow::onCompletionResult(const QString &json)
         }
         candidates.append(candidate);
     }
-    if (candidates.isEmpty())
-        editor->showLocalCompletions();
-    else
+    // Empty reply: the local completions shown at request time stay up.
+    if (!candidates.isEmpty())
         editor->showExternalCompletions(candidates);
 }
 

@@ -1,13 +1,16 @@
 // Headless check of the Rust bridge: files, search, interpreter detection and
 // the streaming Python runner. Run with: ctest --test-dir build
 
+#include <QAbstractItemView>
 #include <QApplication>
+#include <QCompleter>
 #include <QCoreApplication>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QFile>
 #include <QEventLoop>
 #include <QKeyEvent>
+#include <QMouseEvent>
 #include <QMimeData>
 #include <QTemporaryDir>
 #include <QTextCursor>
@@ -237,6 +240,40 @@ while True:
         lsp.stop();
     }
 
+    // Optional: real pylsp through the same Rust client (env-gated).
+    if (qEnvironmentVariableIsSet("FASTIDE_REAL_PYLS")) {
+        python_ide::LspClient lsp;
+        QString hoverText;
+        QString completionText;
+        QString serverMessages;
+        QEventLoop loop;
+        auto done = [&loop, &hoverText, &completionText] {
+            if (!hoverText.isEmpty() && !completionText.isEmpty())
+                loop.quit();
+        };
+        QObject::connect(&lsp, &python_ide::LspClient::hover_result, &app,
+                         [&hoverText, &done](const QString &contents) { hoverText = contents; done(); });
+        QObject::connect(&lsp, &python_ide::LspClient::completion_result, &app,
+                         [&completionText, &done](const QString &items) { completionText = items; done(); });
+        QObject::connect(&lsp, &python_ide::LspClient::server_message, &app,
+                         [&serverMessages](const QString &text) { serverMessages += text + QLatin1Char('\n'); });
+        QTimer::singleShot(30000, &loop, &QEventLoop::quit);
+        (void)serverMessages;
+        lsp.start(qEnvironmentVariable("FASTIDE_REAL_PYLS"), directory.path());
+        const QString doc = directory.filePath(QStringLiteral("real.py"));
+        lsp.open_file(doc, QStringLiteral("def greet(name: str) -> str:\n    return name\n\ngreet('x')\n"));
+        lsp.hover(doc, 3, 1);
+        lsp.completion(doc, 3, 5);
+        loop.exec();
+        std::fprintf(stderr, "real pylsp hover='%s' completion-bytes=%lld\n",
+                     qPrintable(hoverText.left(200)), static_cast<long long>(completionText.size()));
+        check(!hoverText.contains(QStringLiteral("\"contents\":null"))
+                  && !hoverText.contains(QStringLiteral("\"contents\":\"\"")),
+              "real pylsp hover has contents");
+        check(completionText.contains(QStringLiteral("greet")), "real pylsp completion has greet");
+        lsp.stop();
+    }
+
     // Editor: external completion insertion and macro record/playback.
     {
         const EditorColors colors;
@@ -253,6 +290,46 @@ while True:
         });
         QMetaObject::invokeMethod(&editor, "insertCompletion", Q_ARG(QString, QStringLiteral("print")));
         check(editor.toPlainText() == QStringLiteral("print"), "completion replaces typed prefix");
+
+        // Ctrl+Space must reach the owner, and local completions must show.
+        int completionRequests = 0;
+        QObject::connect(&editor, &CodeEditor::completionRequested, &app,
+                         [&completionRequests](int, int) { ++completionRequests; });
+        QKeyEvent ctrlSpace(QEvent::KeyPress, Qt::Key_Space, Qt::ControlModifier, QStringLiteral(" "));
+        QCoreApplication::sendEvent(&editor, &ctrlSpace);
+        check(completionRequests == 1, "Ctrl+Space emits completion request");
+
+        editor.setPlainText(QStringLiteral("print\nprintf\npri"));
+        QTextCursor end = editor.textCursor();
+        end.movePosition(QTextCursor::End);
+        editor.setTextCursor(end);
+        editor.showLocalCompletions();
+        auto *completer = editor.findChild<QCompleter *>();
+        check(completer && completer->popup()
+                               && completer->popup()->isVisible(),
+              "local completion popup shows");
+        completer->popup()->hide();
+
+        // Hover: a button-less mouse move over the viewport must emit the
+        // (line, column) the hover timer/LSP request depends on.
+        int hoverLine = -1;
+        int hoverColumn = -1;
+        QObject::connect(&editor, &CodeEditor::hoverRequested, &app,
+                         [&hoverLine, &hoverColumn](int line, int column) {
+                             hoverLine = line;
+                             hoverColumn = column;
+                         });
+        editor.setPlainText(QStringLiteral("int greet() { return 0; }\n"));
+        QTextCursor at = editor.textCursor();
+        at.setPosition(5);
+        editor.setTextCursor(at);
+        const QPoint hoverPos = editor.cursorRect().center();
+        const QPointF hoverLocal(hoverPos);
+        QMouseEvent move(QEvent::MouseMove, hoverLocal,
+                         QPointF(editor.viewport()->mapToGlobal(hoverPos)), hoverLocal,
+                         Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(editor.viewport(), &move);
+        check(hoverLine == 0 && hoverColumn >= 4 && hoverColumn <= 6, "viewport hover emits position");
 
         editor.setPlainText(QString());
         QTextCursor home = editor.textCursor();

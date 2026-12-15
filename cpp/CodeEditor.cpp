@@ -68,7 +68,9 @@ CodeEditor::CodeEditor(const EditorColors &colors, QWidget *parent)
 
     m_completerModel = new QStringListModel(this);
     m_completer = new QCompleter(m_completerModel, this);
-    m_completer->setWidget(this);
+    // The viewport is the focus/event widget in a QPlainTextEdit; binding
+    // the completer there is what makes the popup track focus and keys.
+    m_completer->setWidget(viewport());
     m_completer->setCompletionMode(QCompleter::PopupCompletion);
     m_completer->setCaseSensitivity(Qt::CaseInsensitive);
     connect(m_completer, QOverload<const QString &>::of(&QCompleter::activated), this,
@@ -556,6 +558,10 @@ void CodeEditor::showExternalCompletions(const QList<CompletionCandidate> &candi
 void CodeEditor::showCompletions(const QStringList &displayWords)
 {
     m_completerModel->setStringList(displayWords);
+    if (displayWords.isEmpty()) {
+        m_completer->popup()->hide();
+        return;
+    }
 
     const QTextCursor cursor = textCursor();
     const QString text = cursor.block().text();
@@ -565,7 +571,8 @@ void CodeEditor::showCompletions(const QStringList &displayWords)
         --start;
     m_completer->setCompletionPrefix(text.mid(start, position - start));
     m_completer->complete(cursorRect());
-    if (auto *popup = m_completer->popup())
+    if (auto *popup = m_completer->popup();
+        popup && m_completer->completionModel()->rowCount() > 0)
         popup->setCurrentIndex(m_completer->completionModel()->index(0, 0));
 }
 
@@ -789,6 +796,9 @@ void CodeEditor::keyPressEvent(QKeyEvent *event)
         return;
     }
     if (ctrl && event->key() == Qt::Key_Space) {
+        // Accept so the window-level Ctrl+Space action doesn't also fire
+        // and restart/replace the popup we are about to show.
+        event->accept();
         triggerCompletion();
         return;
     }

@@ -58,7 +58,19 @@ install(FILES assets/fast-ide.desktop DESTINATION share/applications)
 add_library(fastide-plugin-rust SHARED plugins/rust_language.c)
 
 enable_testing()
-add_executable(fast-ide-bridge-test cpp/bridge_test.cpp)
-target_link_libraries(fast-ide-bridge-test PRIVATE ide_qt Qt::Core)
+add_executable(fast-ide-bridge-test
+  cpp/bridge_test.cpp
+  cpp/CodeEditor.cpp
+  cpp/CodeEditor.h
+  cpp/CodeHighlighter.cpp
+  cpp/CodeHighlighter.h
+  cpp/Languages.cpp
+  cpp/Languages.h
+  cpp/Theme.cpp
+  cpp/Theme.h
+  cpp/Themes.cpp
+  cpp/Themes.h
+)
+target_link_libraries(fast-ide-bridge-test PRIVATE ide_qt Qt::Widgets)
 add_test(NAME bridge COMMAND fast-ide-bridge-test)
 set_tests_properties(bridge PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;FASTIDE_PLUGIN=$<TARGET_FILE:fastide-plugin-rust>")

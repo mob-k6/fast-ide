@@ -2,6 +2,7 @@
 
 #include <QAbstractItemView>
 #include <QCompleter>
+#include <QEvent>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
@@ -9,6 +10,7 @@
 #include <QStringListModel>
 #include <QTextBlock>
 #include <QTextDocument>
+#include <QToolTip>
 
 #include "CodeHighlighter.h"
 
@@ -68,6 +70,11 @@ CodeEditor::CodeEditor(const EditorColors &colors, QWidget *parent)
     m_completer->setCaseSensitivity(Qt::CaseInsensitive);
     connect(m_completer, QOverload<const QString &>::of(&QCompleter::activated), this,
             &CodeEditor::insertCompletion);
+
+    // Hover needs mouse-move events without a button held; plain widget
+    // overrides never see them, so watch the viewport instead.
+    viewport()->setMouseTracking(true);
+    viewport()->installEventFilter(this);
 
     updateGutterWidth();
 }
@@ -272,17 +279,29 @@ void CodeEditor::setDiagnostics(const QList<LspDiagnostic> &diagnostics)
     refreshHighlights();
 }
 
-void CodeEditor::mouseMoveEvent(QMouseEvent *event)
+bool CodeEditor::eventFilter(QObject *watched, QEvent *event)
 {
-    QPlainTextEdit::mouseMoveEvent(event);
-    const QTextCursor cursor = cursorForPosition(event->pos());
-    const int line = cursor.blockNumber();
-    const int column = cursor.position() - cursor.block().position();
-    if (line == m_hoverLine && column == m_hoverColumn)
-        return;
-    m_hoverLine = line;
-    m_hoverColumn = column;
-    emit hoverRequested(line, column);
+    if (watched == viewport()) {
+        if (event->type() == QEvent::MouseMove) {
+            auto *mouse = static_cast<QMouseEvent *>(event);
+            if (mouse->buttons() == Qt::NoButton) {
+                const QTextCursor cursor = cursorForPosition(mouse->pos());
+                const int line = cursor.blockNumber();
+                const int column = cursor.position() - cursor.block().position();
+                if (line != m_hoverLine || column != m_hoverColumn) {
+                    m_hoverLine = line;
+                    m_hoverColumn = column;
+                    emit hoverRequested(line, column);
+                }
+            }
+        } else if (event->type() == QEvent::Leave) {
+            m_hoverLine = -1;
+            m_hoverColumn = -1;
+            QToolTip::hideText();
+            emit hoverRequested(-1, -1);
+        }
+    }
+    return QPlainTextEdit::eventFilter(watched, event);
 }
 
 QTextDocument::FindFlags CodeEditor::findFlags(bool backwards, bool caseSensitive, bool wholeWord) const
@@ -475,15 +494,26 @@ void CodeEditor::refreshHighlights()
 
 void CodeEditor::insertCompletion(const QString &word)
 {
+    const QString insert = m_completionInsert.value(word, word);
     QTextCursor cursor = textCursor();
-    cursor.movePosition(QTextCursor::StartOfWord, QTextCursor::KeepAnchor);
-    cursor.insertText(word);
+    const QString text = cursor.block().text();
+    const int position = cursor.positionInBlock();
+    int start = position;
+    while (start > 0 && (text.at(start - 1).isLetterOrNumber() || text.at(start - 1) == QLatin1Char('_')))
+        --start;
+    cursor.setPosition(cursor.block().position() + start);
+    cursor.setPosition(cursor.block().position() + position, QTextCursor::KeepAnchor);
+    cursor.insertText(insert);
     setTextCursor(cursor);
 }
 
-void CodeEditor::triggerCompletion() { showCompletions(); }
+void CodeEditor::triggerCompletion()
+{
+    const QTextCursor cursor = textCursor();
+    emit completionRequested(cursor.blockNumber(), cursor.position() - cursor.block().position());
+}
 
-void CodeEditor::showCompletions()
+void CodeEditor::showLocalCompletions()
 {
     static const QRegularExpression wordExpression(QStringLiteral("\\b[A-Za-z_][A-Za-z0-9_]{2,}\\b"));
     QStringList words;
@@ -497,14 +527,116 @@ void CodeEditor::showCompletions()
         }
     }
     words.sort(Qt::CaseInsensitive);
-    m_completerModel->setStringList(words);
+    m_completionInsert.clear();
+    showCompletions(words);
+}
 
-    QTextCursor cursor = textCursor();
-    cursor.select(QTextCursor::WordUnderCursor);
-    const QString prefix = cursor.selectedText();
-    m_completer->setCompletionPrefix(prefix);
-    m_completer->popup()->setCurrentIndex(m_completer->completionModel()->index(0, 0));
+void CodeEditor::showExternalCompletions(const QList<CompletionCandidate> &candidates)
+{
+    m_completionInsert.clear();
+    QStringList words;
+    for (const CompletionCandidate &candidate : candidates) {
+        if (candidate.label.isEmpty())
+            continue;
+        QString display = candidate.label;
+        const QString detail = candidate.detail.section(QLatin1Char('\n'), 0, 0).trimmed();
+        if (!detail.isEmpty() && detail != candidate.label)
+            display += QStringLiteral("  ") + detail;
+        m_completionInsert.insert(display,
+                                  candidate.insertText.isEmpty() ? candidate.label : candidate.insertText);
+        words.append(display);
+    }
+    if (!words.isEmpty())
+        showCompletions(words);
+}
+
+void CodeEditor::showCompletions(const QStringList &displayWords)
+{
+    m_completerModel->setStringList(displayWords);
+
+    const QTextCursor cursor = textCursor();
+    const QString text = cursor.block().text();
+    const int position = cursor.positionInBlock();
+    int start = position;
+    while (start > 0 && (text.at(start - 1).isLetterOrNumber() || text.at(start - 1) == QLatin1Char('_')))
+        --start;
+    m_completer->setCompletionPrefix(text.mid(start, position - start));
     m_completer->complete(cursorRect());
+    if (auto *popup = m_completer->popup())
+        popup->setCurrentIndex(m_completer->completionModel()->index(0, 0));
+}
+
+void CodeEditor::startMacroRecording()
+{
+    m_macroSteps.clear();
+    m_recordingMacro = true;
+}
+
+QStringList CodeEditor::stopMacroRecording()
+{
+    m_recordingMacro = false;
+    const QStringList steps = m_macroSteps;
+    m_macroSteps.clear();
+    return steps;
+}
+
+void CodeEditor::recordMacroStep(QKeyEvent *event)
+{
+    if (!m_recordingMacro || m_playingMacro)
+        return;
+    const Qt::KeyboardModifiers modifiers = event->modifiers();
+    if (modifiers.testFlag(Qt::ControlModifier) || modifiers.testFlag(Qt::MetaModifier)
+        || modifiers.testFlag(Qt::AltModifier))
+        return;
+    switch (event->key()) {
+    case Qt::Key_Return:
+    case Qt::Key_Enter:
+    case Qt::Key_Tab:
+    case Qt::Key_Backtab:
+    case Qt::Key_Backspace:
+    case Qt::Key_Delete:
+    case Qt::Key_Left:
+    case Qt::Key_Right:
+    case Qt::Key_Up:
+    case Qt::Key_Down:
+    case Qt::Key_Home:
+    case Qt::Key_End:
+    case Qt::Key_PageUp:
+    case Qt::Key_PageDown:
+        m_macroSteps.append(QStringLiteral("k:%1").arg(event->key()));
+        return;
+    default:
+        break;
+    }
+    if (!event->text().isEmpty())
+        m_macroSteps.append(QStringLiteral("t:") + event->text());
+}
+
+void CodeEditor::playMacro(const QStringList &steps)
+{
+    if (steps.isEmpty() || m_playingMacro)
+        return;
+    m_completer->popup()->hide();
+    m_playingMacro = true;
+    QTextCursor edit(document());
+    edit.beginEditBlock();
+    for (const QString &step : steps) {
+        if (step.startsWith(QLatin1String("t:"))) {
+            const QString text = step.mid(2);
+            const int key = text.size() == 1 ? text.at(0).toUpper().unicode() : Qt::Key_unknown;
+            QKeyEvent event(QEvent::KeyPress, key, Qt::NoModifier, text);
+            keyPressEvent(&event);
+        } else if (step.startsWith(QLatin1String("k:"))) {
+            bool ok = false;
+            const int key = step.mid(2).toInt(&ok);
+            if (!ok)
+                continue;
+            QKeyEvent event(QEvent::KeyPress, key, Qt::NoModifier, QString());
+            keyPressEvent(&event);
+        }
+    }
+    edit.endEditBlock();
+    m_playingMacro = false;
 }
 
 void CodeEditor::lineNumberAreaPaintEvent(QPaintEvent *event)
@@ -609,6 +741,7 @@ void CodeEditor::mousePressEvent(QMouseEvent *event)
 
 void CodeEditor::keyPressEvent(QKeyEvent *event)
 {
+    recordMacroStep(event);
     const bool ctrl = event->modifiers().testFlag(Qt::ControlModifier);
 
     if (ctrl && event->key() == Qt::Key_Slash) {
@@ -616,7 +749,7 @@ void CodeEditor::keyPressEvent(QKeyEvent *event)
         return;
     }
     if (ctrl && event->key() == Qt::Key_Space) {
-        showCompletions();
+        triggerCompletion();
         return;
     }
     if (event->key() == Qt::Key_Tab) {

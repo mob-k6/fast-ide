@@ -93,6 +93,7 @@ server at a time; starting a new server stops the previous one.
 | `goto_definition(path, line, character)` | `textDocument/definition`; result emitted via `definition_result`. |
 | `find_references(path, line, character)` | `textDocument/references` (`includeDeclaration: true`); result via `references_result`. |
 | `hover(path, line, character)` | `textDocument/hover`; result via `hover_result`. |
+| `completion(path, line, character)` | `textDocument/completion`; result via `completion_result`. Capabilities advertise `snippetSupport: false`, so servers return plain `insertText`. |
 | `rename(path, line, character, new_name)` | `textDocument/rename`; result via `rename_result` (WorkspaceEdit JSON). |
 
 Requests made before `initialize` completes are queued and flushed in order.
@@ -105,6 +106,7 @@ Requests made before `initialize` completes are queued and flushed in order.
 | `definition_result` | `locations` (JSON array string) | Response to `goto_definition` |
 | `references_result` | `locations` (JSON array string) | Response to `find_references` |
 | `hover_result` | `contents` (raw JSON string) | Response to `hover` |
+| `completion_result` | `items` (raw JSON string) | Response to `completion` |
 | `rename_result` | `edit` (WorkspaceEdit JSON string) | Response to `rename` |
 | `server_message` | `text` | `window/showMessage`, stderr lines, start failures |
 | `exited` | `code` (int) | Server process exit code |

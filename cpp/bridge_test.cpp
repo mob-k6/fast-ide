@@ -1,13 +1,18 @@
 // Headless check of the Rust bridge: files, search, interpreter detection and
 // the streaming Python runner. Run with: ctest --test-dir build
 
+#include <QApplication>
 #include <QCoreApplication>
 #include <QFile>
 #include <QEventLoop>
+#include <QKeyEvent>
 #include <QTemporaryDir>
+#include <QTextCursor>
 #include <QTimer>
 
 #include <cstdio>
+
+#include "CodeEditor.h"
 
 #include <ide_qt/src/env.cxxqt.h>
 #include <ide_qt/src/lsp.cxxqt.h>
@@ -17,7 +22,7 @@
 
 int main(int argc, char *argv[])
 {
-    QCoreApplication app(argc, argv);
+    QApplication app(argc, argv);
     int failures = 0;
     const auto check = [&failures](bool ok, const char *what) {
         std::fprintf(stderr, "%s %s\n", ok ? "ok  " : "FAIL", what);
@@ -173,6 +178,9 @@ while True:
     elif method == "textDocument/hover":
         send({"jsonrpc": "2.0", "id": mid,
               "result": {"contents": {"kind": "markdown", "value": "fake hover"}}})
+    elif method == "textDocument/completion":
+        send({"jsonrpc": "2.0", "id": mid,
+              "result": [{"label": "printf", "insertText": "printf", "detail": "fake completion"}]})
     elif mid is not None:
         send({"jsonrpc": "2.0", "id": mid, "result": None})
 )PYEOF";
@@ -183,9 +191,11 @@ while True:
         QString diagText;
         QString defText;
         QString hoverText;
+        QString completionText;
         QEventLoop loop;
-        auto done = [&loop, &diagText, &defText, &hoverText] {
-            if (!diagText.isEmpty() && !defText.isEmpty() && !hoverText.isEmpty())
+        auto done = [&loop, &diagText, &defText, &hoverText, &completionText] {
+            if (!diagText.isEmpty() && !defText.isEmpty() && !hoverText.isEmpty()
+                && !completionText.isEmpty())
                 loop.quit();
         };
         QObject::connect(&lsp, &python_ide::LspClient::diagnostics, &app,
@@ -203,17 +213,61 @@ while True:
                              hoverText = contents;
                              done();
                          });
+        QObject::connect(&lsp, &python_ide::LspClient::completion_result, &app,
+                         [&completionText, &done](const QString &items) {
+                             completionText = items;
+                             done();
+                         });
         QTimer::singleShot(15000, &loop, &QEventLoop::quit);
         lsp.start(QStringLiteral("python3 ") + serverPath, directory.path());
         const QString doc = directory.filePath(QStringLiteral("main.c"));
         lsp.open_file(doc, QStringLiteral("int main(void) { return 0; }\n"));
         lsp.hover(doc, 0, 4);
         lsp.goto_definition(doc, 0, 4);
+        lsp.completion(doc, 0, 4);
         loop.exec();
         check(diagText.contains(QStringLiteral("fake diagnostic")), "LSP diagnostics received");
         check(defText.contains(QStringLiteral("file://")), "LSP definition received");
         check(hoverText.contains(QStringLiteral("fake hover")), "LSP hover received");
+        check(completionText.contains(QStringLiteral("fake completion")), "LSP completion received");
         lsp.stop();
+    }
+
+    // Editor: external completion insertion and macro record/playback.
+    {
+        const EditorColors colors;
+        CodeEditor editor(colors);
+        editor.show();
+
+        editor.setPlainText(QStringLiteral("pri"));
+        QTextCursor cursor = editor.textCursor();
+        cursor.movePosition(QTextCursor::End);
+        editor.setTextCursor(cursor);
+        editor.showExternalCompletions({
+            { QStringLiteral("print"), QStringLiteral("print"), QStringLiteral("builtin") },
+            { QStringLiteral("printf"), QStringLiteral("printf"), QString() },
+        });
+        QMetaObject::invokeMethod(&editor, "insertCompletion", Q_ARG(QString, QStringLiteral("print")));
+        check(editor.toPlainText() == QStringLiteral("print"), "completion replaces typed prefix");
+
+        editor.setPlainText(QString());
+        QTextCursor home = editor.textCursor();
+        home.movePosition(QTextCursor::Start);
+        editor.setTextCursor(home);
+        editor.startMacroRecording();
+        for (const QChar ch : QStringLiteral("int x;")) {
+            QKeyEvent event(QEvent::KeyPress, ch.toUpper().unicode(), Qt::NoModifier, QString(ch));
+            QCoreApplication::sendEvent(&editor, &event);
+        }
+        QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier, QStringLiteral("\r"));
+        QCoreApplication::sendEvent(&editor, &enter);
+        const QStringList steps = editor.stopMacroRecording();
+        check(steps.size() >= 7, "macro recording captured keystrokes");
+        check(editor.toPlainText().trimmed() == QStringLiteral("int x;"), "macro recording typed text");
+
+        editor.setPlainText(QString());
+        editor.playMacro(steps);
+        check(editor.toPlainText().trimmed() == QStringLiteral("int x;"), "macro playback reproduces text");
     }
 
     // Saving an edited theme writes a user theme file that reloads.

@@ -50,6 +50,9 @@ pub mod qobject {
         fn hover(&self, path: &QString, line: i32, character: i32);
 
         #[qinvokable]
+        fn completion(&self, path: &QString, line: i32, character: i32);
+
+        #[qinvokable]
         fn rename(&self, path: &QString, line: i32, character: i32, new_name: &QString);
 
         /// publishDiagnostics: file path + JSON array of diagnostics.
@@ -67,6 +70,10 @@ pub mod qobject {
         /// Raw hover result JSON.
         #[qsignal]
         fn hover_result(self: Pin<&mut Self>, contents: QString);
+
+        /// Raw completion result JSON (array or CompletionList).
+        #[qsignal]
+        fn completion_result(self: Pin<&mut Self>, items: QString);
 
         /// Raw WorkspaceEdit JSON.
         #[qsignal]
@@ -294,6 +301,7 @@ fn handle(message: &Value, slots: &LspSlots, qt: &CxxQtThread<qobject::LspClient
                 "definition" => object.definition_result(QString::from(text.as_str())),
                 "references" => object.references_result(QString::from(text.as_str())),
                 "hover" => object.hover_result(QString::from(text.as_str())),
+                "completion" => object.completion_result(QString::from(text.as_str())),
                 _ => object.rename_result(QString::from(text.as_str())),
             }
         });
@@ -406,6 +414,9 @@ impl qobject::LspClient {
                             "definition": {"dynamicRegistration": false},
                             "references": {"dynamicRegistration": false},
                             "hover": {"dynamicRegistration": false, "contentFormat": ["plaintext", "markdown"]},
+                            // snippetSupport false: servers return plain insertText,
+                            // which the editor can insert without snippet expansion.
+                            "completion": {"dynamicRegistration": false, "completionItem": {"snippetSupport": false}},
                             "rename": {"dynamicRegistration": false, "prepareSupportDefaultBehavior": 1},
                             "documentSymbol": {"dynamicRegistration": false}
                         },
@@ -500,6 +511,10 @@ impl qobject::LspClient {
 
     pub fn hover(&self, path: &QString, line: i32, character: i32) {
         self.document_request("hover", "textDocument/hover", path, line, character, json!({}));
+    }
+
+    pub fn completion(&self, path: &QString, line: i32, character: i32) {
+        self.document_request("completion", "textDocument/completion", path, line, character, json!({}));
     }
 
     pub fn rename(&self, path: &QString, line: i32, character: i32, new_name: &QString) {

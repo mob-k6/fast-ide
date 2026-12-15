@@ -248,14 +248,17 @@ MainWindow::MainWindow(QWidget *parent)
     m_hoverTimer->setSingleShot(true);
     m_hoverTimer->setInterval(350);
     connect(m_hoverTimer, &QTimer::timeout, this, [this] {
-        if (m_hoverEditor && m_lspRunning && !m_hoverEditor->fileName().isEmpty())
+        if (m_hoverEditor && m_lspRunning && !m_hoverEditor->fileName().isEmpty()) {
+            m_lsp.change_file(m_hoverEditor->fileName(), m_hoverEditor->toPlainText());
             m_lsp.hover(m_hoverEditor->fileName(), m_hoverLine, m_hoverColumn);
+        }
     });
 
     connect(&m_lsp, &python_ide::LspClient::diagnostics, this, &MainWindow::onLspDiagnostics);
     connect(&m_lsp, &python_ide::LspClient::definition_result, this, &MainWindow::onDefinitionResult);
     connect(&m_lsp, &python_ide::LspClient::references_result, this, &MainWindow::onReferencesResult);
     connect(&m_lsp, &python_ide::LspClient::hover_result, this, &MainWindow::onHoverResult);
+    connect(&m_lsp, &python_ide::LspClient::completion_result, this, &MainWindow::onCompletionResult);
     connect(&m_lsp, &python_ide::LspClient::rename_result, this, &MainWindow::onRenameResult);
     connect(&m_lsp, &python_ide::LspClient::server_message, this,
             [this](const QString &text) {
@@ -359,6 +362,11 @@ QJsonObject MainWindow::settingsObject() const
     for (auto it = m_projectInterpreters.constBegin(); it != m_projectInterpreters.constEnd(); ++it)
         interpreters.insert(it.key(), it.value());
     object.insert(QStringLiteral("projectInterpreters"), interpreters);
+
+    QJsonObject macros;
+    for (auto it = m_macros.constBegin(); it != m_macros.constEnd(); ++it)
+        macros.insert(it.key(), QJsonArray::fromStringList(it.value()));
+    object.insert(QStringLiteral("macros"), macros);
     return object;
 }
 
@@ -398,6 +406,15 @@ void MainWindow::loadSettings()
     const QJsonObject interpreters = object.value(QStringLiteral("projectInterpreters")).toObject();
     for (auto it = interpreters.constBegin(); it != interpreters.constEnd(); ++it)
         m_projectInterpreters.insert(it.key(), it.value().toString());
+
+    const QJsonObject macros = object.value(QStringLiteral("macros")).toObject();
+    for (auto it = macros.constBegin(); it != macros.constEnd(); ++it) {
+        QStringList steps;
+        for (const QJsonValue &step : it.value().toArray())
+            steps.append(step.toString());
+        if (!steps.isEmpty())
+            m_macros.insert(it.key(), steps);
+    }
 }
 
 void MainWindow::saveSettings()
@@ -533,10 +550,48 @@ void MainWindow::createActions()
     connect(renameAction, &QAction::triggered, this, &MainWindow::renameSymbol);
 
     auto *completeAction = new QAction(QStringLiteral("Trigger &Completion"), this);
-    completeAction->setShortcut(shortcut("Ctrl+J"));
+    completeAction->setShortcuts({ shortcut("Ctrl+Space"), shortcut("Ctrl+J") });
+    completeAction->setToolTip(QStringLiteral("Trigger Completion (Ctrl+Space)"));
     connect(completeAction, &QAction::triggered, this, [this] {
         if (auto *editor = currentEditor())
             editor->triggerCompletion();
+    });
+
+    m_recordMacroAction = new QAction(QStringLiteral("&Record Macro"), this);
+    m_recordMacroAction->setShortcut(shortcut("Ctrl+Alt+M"));
+    m_recordMacroAction->setCheckable(true);
+    m_recordMacroAction->setToolTip(QStringLiteral("Record Macro (Ctrl+Alt+M)"));
+    connect(m_recordMacroAction, &QAction::triggered, this, [this](bool on) {
+        if (on) {
+            CodeEditor *editor = currentEditor();
+            if (!editor) {
+                m_recordMacroAction->setChecked(false);
+                return;
+            }
+            m_macroEditor = editor;
+            editor->startMacroRecording();
+            m_recordMacroAction->setText(QStringLiteral("Stop Recording &Macro"));
+            showStatus(QStringLiteral("Recording macro in the current editor — type, then stop recording"), 5000);
+            return;
+        }
+        m_recordMacroAction->setText(QStringLiteral("&Record Macro"));
+        CodeEditor *editor = m_macroEditor.data();
+        const QStringList steps = editor ? editor->stopMacroRecording() : QStringList();
+        m_macroEditor = nullptr;
+        if (steps.isEmpty()) {
+            showStatus(QStringLiteral("Macro recording was empty, nothing saved"), 3000);
+            return;
+        }
+        bool ok = false;
+        const QString name = QInputDialog::getText(
+            this, QStringLiteral("Save Macro"), QStringLiteral("Macro name:"),
+            QLineEdit::Normal, QStringLiteral("macro%1").arg(m_macros.size() + 1), &ok);
+        if (!ok || name.trimmed().isEmpty())
+            return;
+        m_macros.insert(name.trimmed(), steps);
+        saveSettings();
+        rebuildMacroMenus();
+        showStatus(QStringLiteral("Macro '%1' saved (%2 step(s))").arg(name.trimmed()).arg(steps.size()), 4000);
     });
 
     // Run
@@ -736,6 +791,11 @@ void MainWindow::createActions()
     editMenu->addAction(m_foldAction);
     editMenu->addAction(m_unfoldAction);
     editMenu->addAction(completeAction);
+    editMenu->addSeparator();
+    editMenu->addAction(m_recordMacroAction);
+    m_macroPlayMenu = editMenu->addMenu(QStringLiteral("Play &Macro"));
+    m_macroDeleteMenu = editMenu->addMenu(QStringLiteral("&Delete Macro"));
+    rebuildMacroMenus();
     editMenu->addSeparator();
     editMenu->addAction(gotoDefAction);
     editMenu->addAction(refsAction);
@@ -1453,12 +1513,30 @@ CodeEditor *MainWindow::createEditor(const QString &path, const QString &text)
             m_previewTimer->start();
     });
     connect(editor, &CodeEditor::hoverRequested, this, [this, editor](int line, int column) {
+        if (line < 0) {
+            m_hoverTimer->stop();
+            QToolTip::hideText();
+            if (m_hoverEditor == editor)
+                m_hoverEditor = nullptr;
+            return;
+        }
+        ensureLspServer();
         if (!m_lspRunning)
             return;
         m_hoverEditor = editor;
         m_hoverLine = line;
         m_hoverColumn = column;
         m_hoverTimer->start();
+    });
+    connect(editor, &CodeEditor::completionRequested, this, [this, editor](int line, int column) {
+        m_completionEditor = editor;
+        ensureLspServer();
+        if (!m_lspRunning || editor->fileName().isEmpty()) {
+            editor->showLocalCompletions();
+            return;
+        }
+        m_lsp.change_file(editor->fileName(), editor->toPlainText());
+        m_lsp.completion(editor->fileName(), line, column);
     });
 
     auto *page = new QWidget(m_tabs);
@@ -2537,6 +2615,83 @@ void MainWindow::onHoverResult(const QString &json)
     if (text.isEmpty() || !m_hoverEditor)
         return;
     QToolTip::showText(QCursor::pos(), text, m_hoverEditor.data(), QRect(), 8000);
+}
+
+void MainWindow::onCompletionResult(const QString &json)
+{
+    CodeEditor *editor = m_completionEditor.data();
+    if (!editor)
+        return;
+    const QJsonDocument document = QJsonDocument::fromJson(json.toUtf8());
+    const QJsonArray items = document.isArray() ? document.array()
+                                                : document.object().value(QStringLiteral("items")).toArray();
+    QList<CompletionCandidate> candidates;
+    for (const QJsonValue &value : items) {
+        const QJsonObject item = value.toObject();
+        const QString label = item.value(QStringLiteral("label")).toString();
+        if (label.isEmpty())
+            continue;
+        CompletionCandidate candidate;
+        candidate.label = label;
+        candidate.detail = item.value(QStringLiteral("detail")).toString();
+        // snippetSupport is false in our capabilities; still, never insert raw
+        // snippet syntax if a server sends it anyway.
+        if (item.value(QStringLiteral("insertTextFormat")).toInt() != 2) {
+            candidate.insertText = item.value(QStringLiteral("insertText")).toString();
+            if (candidate.insertText.isEmpty())
+                candidate.insertText = item.value(QStringLiteral("textEdit"))
+                                           .toObject().value(QStringLiteral("newText")).toString();
+        }
+        candidates.append(candidate);
+    }
+    if (candidates.isEmpty())
+        editor->showLocalCompletions();
+    else
+        editor->showExternalCompletions(candidates);
+}
+
+void MainWindow::rebuildMacroMenus()
+{
+    if (!m_macroPlayMenu || !m_macroDeleteMenu)
+        return;
+    QStringList names = m_macros.keys();
+    names.sort(Qt::CaseInsensitive);
+    for (QMenu *menu : { m_macroPlayMenu, m_macroDeleteMenu }) {
+        while (!menu->actions().isEmpty()) {
+            QAction *action = menu->actions().first();
+            menu->removeAction(action);
+            delete action;
+        }
+        if (names.isEmpty()) {
+            auto *none = new QAction(QStringLiteral("(no macros recorded)"), menu);
+            none->setEnabled(false);
+            menu->addAction(none);
+        }
+    }
+    for (const QString &name : names) {
+        auto *play = new QAction(name, m_macroPlayMenu);
+        connect(play, &QAction::triggered, this, [this, name] {
+            if (CodeEditor *editor = currentEditor()) {
+                editor->setFocus();
+                editor->playMacro(m_macros.value(name));
+                showStatus(QStringLiteral("Played macro '%1'").arg(name), 3000);
+            }
+        });
+        m_macroPlayMenu->addAction(play);
+
+        auto *del = new QAction(name, m_macroDeleteMenu);
+        connect(del, &QAction::triggered, this, [this, name] {
+            if (QMessageBox::question(this, QStringLiteral("Delete Macro"),
+                                      QStringLiteral("Delete macro '%1'?").arg(name))
+                != QMessageBox::Yes)
+                return;
+            m_macros.remove(name);
+            saveSettings();
+            rebuildMacroMenus();
+            showStatus(QStringLiteral("Macro '%1' deleted").arg(name), 3000);
+        });
+        m_macroDeleteMenu->addAction(del);
+    }
 }
 
 void MainWindow::onRenameResult(const QString &json)

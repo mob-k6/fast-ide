@@ -142,7 +142,9 @@ private:
     void onDefinitionResult(const QString &json);
     void onReferencesResult(const QString &json);
     void onHoverResult(const QString &json);
+    void onCompletionResult(const QString &json);
     void onRenameResult(const QString &json);
+    void rebuildMacroMenus();
     void gotoDefinition();
     void findReferences();
     void renameSymbol();
@@ -246,6 +248,10 @@ private:
     QAction *m_explorerAction = nullptr;
     QAction *m_panelAction = nullptr;
     QAction *m_previewAction = nullptr;
+    QAction *m_recordMacroAction = nullptr;
+    QMenu *m_macroPlayMenu = nullptr;
+    QMenu *m_macroDeleteMenu = nullptr;
+    QHash<QString, QStringList> m_macros;
     QTextBrowser *m_preview = nullptr;
     QDockWidget *m_previewDock = nullptr;
     QTimer *m_previewTimer = nullptr;
@@ -290,6 +296,8 @@ private:
     QTimer *m_hoverTimer = nullptr;
     QPointer<CodeEditor> m_syncEditor;
     QPointer<CodeEditor> m_hoverEditor;
+    QPointer<CodeEditor> m_completionEditor;
+    QPointer<CodeEditor> m_macroEditor;
     int m_hoverLine = -1;
     int m_hoverColumn = -1;
     ToolPurpose m_toolPurpose = ToolPurpose::None;

@@ -13,6 +13,14 @@ class CodeHighlighter;
 class QCompleter;
 class QStringListModel;
 
+// One completion entry from an LSP server (or a local fallback source).
+struct CompletionCandidate
+{
+    QString label;
+    QString insertText; // falls back to label when empty
+    QString detail;
+};
+
 class CodeEditor : public QPlainTextEdit
 {
     Q_OBJECT
@@ -37,7 +45,18 @@ public:
     bool replaceCurrent(const QString &needle, const QString &replacement, bool caseSensitive, bool wholeWord);
     int replaceAll(const QString &needle, const QString &replacement, bool caseSensitive, bool wholeWord);
     void setSearchHighlight(const QString &needle, bool caseSensitive);
+    // Ask the owner (MainWindow) for completions; it replies via
+    // showExternalCompletions (LSP) or showLocalCompletions (fallback).
     void triggerCompletion();
+    void showLocalCompletions();
+    void showExternalCompletions(const QList<CompletionCandidate> &candidates);
+
+    // Macro recording: keystrokes are captured as encoded steps
+    // ("t:<text>" / "k:<Qt::Key int>") and replayed through keyPressEvent.
+    bool isRecordingMacro() const { return m_recordingMacro; }
+    void startMacroRecording();
+    QStringList stopMacroRecording();
+    void playMacro(const QStringList &steps);
 
     void foldAll();
     void unfoldAll();
@@ -49,19 +68,21 @@ public:
 signals:
     void cursorMoved(int line, int column);
     void hoverRequested(int line, int column);
+    void completionRequested(int line, int column);
     void fileNameChanged();
 
 protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
-    void mouseMoveEvent(QMouseEvent *event) override;
 
 private slots:
     void updateGutterWidth();
     void updateGutter(const QRect &rect, int dy);
     void refreshHighlights();
     void onTextChanged();
+    void insertCompletion(const QString &word);
 
 private:
     friend class LineNumberArea;
@@ -75,8 +96,8 @@ private:
     void toggleFold(const QTextBlock &block);
     void clearFolds();
     void highlightMatchingBrackets();
-    void showCompletions();
-    void insertCompletion(const QString &word);
+    void showCompletions(const QStringList &displayWords);
+    void recordMacroStep(QKeyEvent *event);
     QTextDocument::FindFlags findFlags(bool backwards, bool caseSensitive, bool wholeWord) const;
 
     EditorColors m_colors;
@@ -95,4 +116,8 @@ private:
     bool m_searchCaseSensitive = false;
     QCompleter *m_completer = nullptr;
     QStringListModel *m_completerModel = nullptr;
+    QHash<QString, QString> m_completionInsert; // displayed string -> text to insert
+    bool m_recordingMacro = false;
+    bool m_playingMacro = false;
+    QStringList m_macroSteps;
 };

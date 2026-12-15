@@ -150,7 +150,7 @@ void MainWindow::showMarketplace()
     if (!m_marketplaceIndex.isEmpty()) {
         const QString indexUrl = normalizeGitHubUrl(m_marketplaceIndex);
         QNetworkReply *reply = m_net->get(pluginRequest(QUrl(indexUrl)));
-        connect(reply, &QNetworkReply::finished, this, [this, reply, &dialog] {
+        connect(reply, &QNetworkReply::finished, this, [this, reply, &dialog, indexUrl] {
             reply->deleteLater();
             if (reply->error() != QNetworkReply::NoError) {
                 appendOutput(QStringLiteral("Marketplace index failed: %1\n").arg(reply->errorString()),
@@ -160,8 +160,58 @@ void MainWindow::showMarketplace()
             const QByteArray data = reply->readAll();
             const QJsonDocument document = QJsonDocument::fromJson(data);
             if (!document.isArray()) {
-                appendOutput(QStringLiteral("Marketplace index is not a JSON array (did you paste a "
-                                            "GitHub web page instead of a raw file link?): %1\n")
+                // A direct plugin link pasted into the Index URL field: a
+                // single palette/language/theme manifest becomes a one-item
+                // catalog entry the user can Install; a native library URL
+                // installs directly (with the usual confirmation).
+                const QJsonObject object = document.object();
+                const QString urlFileName = QFileInfo(QUrl(indexUrl).path()).fileName();
+                const bool singlePalette = object.contains(QStringLiteral("palette"));
+                const bool singleLanguage = object.contains(QStringLiteral("extensions"));
+                const bool singleTheme = object.contains(QStringLiteral("ui"))
+                    || object.contains(QStringLiteral("editor"));
+                if (singlePalette || singleLanguage || singleTheme) {
+                    QJsonObject entry;
+                    QString displayName = object.value(QStringLiteral("name")).toString();
+                    if (displayName.isEmpty())
+                        displayName = object.value(QStringLiteral("id")).toString();
+                    if (displayName.isEmpty())
+                        displayName = QStringLiteral("Plugin");
+                    entry.insert(QStringLiteral("name"), displayName);
+                    entry.insert(QStringLiteral("kind"),
+                                 singleTheme && !singlePalette && !singleLanguage
+                                     ? QStringLiteral("theme")
+                                     : QStringLiteral("json"));
+                    QString targetName = urlFileName.isEmpty() ? QStringLiteral("plugin.json") : urlFileName;
+                    if (singlePalette && !targetName.endsWith(QStringLiteral(".palette.json")))
+                        targetName = QFileInfo(targetName).completeBaseName()
+                            + QStringLiteral(".palette.json");
+                    entry.insert(QStringLiteral("file"), targetName);
+                    entry.insert(QStringLiteral("payload"), QString::fromUtf8(data));
+                    entry.insert(QStringLiteral("sha256"),
+                                 QString::fromLatin1(
+                                     QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex()));
+                    entry.insert(QStringLiteral("description"),
+                                 QStringLiteral("Single plugin linked directly (select Install to add it)."));
+                    dialog.addEntries(QJsonArray{ entry });
+                    appendOutput(QStringLiteral("Loaded single plugin \"%1\" from link; select Install to add it.\n")
+                                     .arg(displayName));
+                    return;
+                }
+                const QString lowerUrl = indexUrl.toLower();
+                if (lowerUrl.endsWith(QStringLiteral(".so")) || lowerUrl.endsWith(QStringLiteral(".dll"))
+                    || lowerUrl.endsWith(QStringLiteral(".dylib"))) {
+                    QTemporaryFile temp(QDir::tempPath() + QStringLiteral("/fastide-plugin-XXXXXX-")
+                                        + urlFileName);
+                    if (temp.open() && temp.write(data) == data.size()) {
+                        temp.flush();
+                        temp.close();
+                        loadPluginFile(temp.fileName());
+                    }
+                    return;
+                }
+                appendOutput(QStringLiteral("Marketplace index is not a JSON array (for a catalog use the "
+                                            "raw index.json link; for one plugin paste its raw file link): %1\n")
                                  .arg(QString::fromUtf8(data.left(80)).simplified()),
                              true);
                 return;

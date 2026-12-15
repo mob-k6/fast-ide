@@ -896,7 +896,8 @@ MarketplaceDialog::MarketplaceDialog(const QStringList &installedFiles, const QS
     m_detail->setAccessibleName(QStringLiteral("Plugin details"));
 
     m_indexUrl = new QLineEdit(indexUrl, this);
-    m_indexUrl->setPlaceholderText(QStringLiteral("Remote index URL (JSON array), e.g. a GitHub raw file"));
+    m_indexUrl->setPlaceholderText(QStringLiteral("Catalog index URL, or paste a direct plugin link "
+                                                  "(raw .json/.so/.dll file) to install one plugin"));
 
     m_install = new QPushButton(QStringLiteral("Install Selected"), this);
     auto *close = new QPushButton(QStringLiteral("Close"), this);

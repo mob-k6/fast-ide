@@ -509,7 +509,9 @@ void MainWindow::createActions()
     replaceAction->setShortcut(QKeySequence::Replace);
     connect(replaceAction, &QAction::triggered, this, [this] { focusFind(true); });
 
-    m_findInFilesAction = new QAction(QStringLiteral("Find in &Files..."), this);
+    m_findInFilesAction = new QAction(
+        Icons::get({ QStringLiteral("find-in-files") }, QStyle::SP_FileDialogContentsView),
+        QStringLiteral("Find in &Files..."), this);
     m_findInFilesAction->setShortcut(shortcut("Ctrl+Shift+F"));
     connect(m_findInFilesAction, &QAction::triggered, this, &MainWindow::findInProject);
     auto *findInFilesAction = m_findInFilesAction;
@@ -662,7 +664,8 @@ void MainWindow::createActions()
     connect(envAction, &QAction::triggered, this, &MainWindow::showEnvironments);
 
     auto *lintAction = new QAction(
-        Icons::get({ QStringLiteral("tools-check-spelling"), QStringLiteral("emblem-important") },
+        Icons::get({ QStringLiteral("shield-check"), QStringLiteral("tools-check-spelling"),
+                     QStringLiteral("emblem-important") },
                    QStyle::SP_DialogApplyButton),
         QStringLiteral("Ruff: &Lint Current File"), this);
     m_lintAction = lintAction;
@@ -1202,13 +1205,13 @@ void MainWindow::createBottomPanel()
     m_bottom = new QTabWidget(this);
     m_bottom->setObjectName(QStringLiteral("BottomPanel"));
     m_bottom->setDocumentMode(true);
-    m_bottom->addTab(m_outputPage, Icons::get({ QStringLiteral("utilities-terminal") },
+    m_bottom->addTab(m_outputPage, Icons::get({ QStringLiteral("utilities-log-viewer") },
                                               QStyle::SP_FileDialogDetailedView),
                      QStringLiteral("Output"));
     m_bottom->addTab(m_problemsPage, Icons::get({ QStringLiteral("dialog-warning") },
                                                 QStyle::SP_MessageBoxWarning),
                      QStringLiteral("Problems"));
-    m_bottom->addTab(m_consolePage, Icons::get({ QStringLiteral("applications-development") },
+    m_bottom->addTab(m_consolePage, Icons::get({ QStringLiteral("utilities-terminal") },
                                                QStyle::SP_ComputerIcon),
                      QStringLiteral("Terminal"));
 

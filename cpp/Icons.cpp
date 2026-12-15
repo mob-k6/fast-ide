@@ -4,12 +4,289 @@
 #include <QFileInfo>
 #include <QHash>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPixmap>
+
+#include <cmath>
+#include <initializer_list>
 
 namespace Icons
 {
+namespace
+{
+// Built-in modern line icons, drawn on a 24px grid (48px backing for HiDPI).
+// One distinct glyph per UI activity so the same picture never means two
+// different things, and the look is identical on every OS/theme.
+// shortcut: one ink colour for all states (no per-theme recolouring); on an
+// accent-filled checked button the grey icon is still readable.
+enum class UiGlyph
+{
+    FilePlus, FileOpen, Save, Search, SearchFiles, Play, Stop, Gear, Sliders,
+    ShieldCheck, Grid, FolderOpen, FolderPlus, Terminal, Pencil, Trash,
+    Collapse, Alert, Clear, Close, ChevronLeft, ChevronRight, Eye, LogLines,
+    Monitor, Drive,
+};
+
+const QHash<QString, UiGlyph> &uiGlyphs()
+{
+    static const QHash<QString, UiGlyph> glyphs = {
+        { QStringLiteral("document-new"), UiGlyph::FilePlus },
+        { QStringLiteral("document-open"), UiGlyph::FileOpen },
+        { QStringLiteral("document-save"), UiGlyph::Save },
+        { QStringLiteral("edit-find"), UiGlyph::Search },
+        { QStringLiteral("find-in-files"), UiGlyph::SearchFiles },
+        { QStringLiteral("media-playback-start"), UiGlyph::Play },
+        { QStringLiteral("media-playback-stop"), UiGlyph::Stop },
+        { QStringLiteral("applications-engineering"), UiGlyph::Gear },
+        { QStringLiteral("configure"), UiGlyph::Sliders },
+        { QStringLiteral("preferences-system"), UiGlyph::Sliders },
+        { QStringLiteral("shield-check"), UiGlyph::ShieldCheck },
+        { QStringLiteral("tools-check-spelling"), UiGlyph::ShieldCheck },
+        { QStringLiteral("emblem-important"), UiGlyph::Alert },
+        { QStringLiteral("application-x-extension"), UiGlyph::Grid },
+        { QStringLiteral("puzzle-piece"), UiGlyph::Grid },
+        { QStringLiteral("folder-open"), UiGlyph::FolderOpen },
+        { QStringLiteral("folder"), UiGlyph::FolderOpen },
+        { QStringLiteral("folder-new"), UiGlyph::FolderPlus },
+        { QStringLiteral("utilities-terminal"), UiGlyph::Terminal },
+        { QStringLiteral("edit-rename"), UiGlyph::Pencil },
+        { QStringLiteral("edit-delete"), UiGlyph::Trash },
+        { QStringLiteral("user-trash"), UiGlyph::Trash },
+        { QStringLiteral("view-collapse-all"), UiGlyph::Collapse },
+        { QStringLiteral("dialog-warning"), UiGlyph::Alert },
+        { QStringLiteral("edit-clear"), UiGlyph::Clear },
+        { QStringLiteral("window-close"), UiGlyph::Close },
+        { QStringLiteral("go-previous"), UiGlyph::ChevronLeft },
+        { QStringLiteral("go-up"), UiGlyph::ChevronLeft },
+        { QStringLiteral("go-next"), UiGlyph::ChevronRight },
+        { QStringLiteral("go-down"), UiGlyph::ChevronRight },
+        { QStringLiteral("eye-open"), UiGlyph::Eye },
+        { QStringLiteral("view-preview"), UiGlyph::Eye },
+        { QStringLiteral("document-preview"), UiGlyph::Eye },
+        { QStringLiteral("utilities-log-viewer"), UiGlyph::LogLines },
+        { QStringLiteral("computer"), UiGlyph::Monitor },
+        { QStringLiteral("user-desktop"), UiGlyph::Monitor },
+        { QStringLiteral("drive-harddisk"), UiGlyph::Drive },
+    };
+    return glyphs;
+}
+
+QIcon drawnUiIcon(UiGlyph glyph)
+{
+    const QString key = QStringLiteral("ui:%1").arg(static_cast<int>(glyph));
+    static QHash<QString, QIcon> cache;
+    if (const QIcon cached = cache.value(key); !cached.isNull())
+        return cached;
+
+    QPixmap pixmap(48, 48);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.scale(2.0, 2.0); // draw on a 24px grid
+    const QColor ink(QStringLiteral("#8598ad"));
+    QPen pen(ink);
+    pen.setWidthF(1.7);
+    pen.setCapStyle(Qt::RoundCap);
+    pen.setJoinStyle(Qt::RoundJoin);
+    painter.setPen(pen);
+    painter.setBrush(Qt::NoBrush);
+
+    auto pathOf = [](std::initializer_list<QPointF> points, bool close) {
+        QPainterPath path;
+        bool first = true;
+        for (const QPointF &point : points) {
+            if (first)
+                path.moveTo(point);
+            else
+                path.lineTo(point);
+            first = false;
+        }
+        if (close)
+            path.closeSubpath();
+        return path;
+    };
+    auto stroke = [&painter, &pathOf](std::initializer_list<QPointF> points, bool close = false) {
+        painter.drawPath(pathOf(points, close));
+    };
+    auto dot = [&painter, &ink](const QPointF &center, double radius) {
+        painter.setBrush(ink);
+        painter.setPen(Qt::NoPen);
+        painter.drawEllipse(center, radius, radius);
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen(ink, 1.7));
+    };
+    auto page = [&stroke](bool fold) {
+        stroke({ { 6, 3 }, { 15, 3 }, { 18, 6 }, { 18, 21 }, { 6, 21 } }, true);
+        if (fold)
+            stroke({ { 15, 3 }, { 15, 6 }, { 18, 6 } });
+    };
+
+    switch (glyph) {
+    case UiGlyph::FilePlus:
+        page(true);
+        stroke({ { 12, 10 }, { 12, 16.5 } });
+        stroke({ { 8.8, 13.2 }, { 15.2, 13.2 } });
+        break;
+    case UiGlyph::FileOpen:
+        page(true);
+        stroke({ { 12, 17 }, { 12, 9.5 } });
+        stroke({ { 8.5, 12.8 }, { 12, 9.3 }, { 15.5, 12.8 } });
+        break;
+    case UiGlyph::Save:
+        stroke({ { 12, 4.5 }, { 12, 13.5 } });
+        stroke({ { 8.8, 10.8 }, { 12, 14 }, { 15.2, 10.8 } });
+        stroke({ { 4, 14.5 }, { 4, 19.5 }, { 20, 19.5 }, { 20, 14.5 } });
+        break;
+    case UiGlyph::Search:
+        painter.drawEllipse(QRectF(4, 4, 13, 13));
+        stroke({ { 15, 15 }, { 20, 20 } });
+        break;
+    case UiGlyph::SearchFiles:
+        stroke({ { 4, 6.5 }, { 13, 6.5 } });
+        stroke({ { 4, 11 }, { 11, 11 } });
+        painter.drawEllipse(QRectF(10, 10, 9, 9));
+        stroke({ { 17.2, 17.2 }, { 20.5, 20.5 } });
+        break;
+    case UiGlyph::Play:
+        painter.setBrush(ink);
+        painter.setPen(ink);
+        painter.drawPath(pathOf({ { 8, 5 }, { 19, 12 }, { 8, 19 } }, true));
+        break;
+    case UiGlyph::Stop:
+        painter.setBrush(ink);
+        painter.setPen(ink);
+        painter.drawRoundedRect(QRectF(7, 7, 10, 10), 2, 2);
+        break;
+    case UiGlyph::Gear: {
+        painter.drawEllipse(QRectF(7, 7, 10, 10));
+        for (int i = 0; i < 8; ++i) {
+            const double rad = i * 3.14159265 / 4.0;
+            const double c = std::cos(rad);
+            const double s = std::sin(rad);
+            stroke({ { 12.0 + 5.4 * c, 12.0 + 5.4 * s }, { 12.0 + 8.2 * c, 12.0 + 8.2 * s } });
+        }
+        painter.drawEllipse(QRectF(10.2, 10.2, 3.6, 3.6));
+        break;
+    }
+    case UiGlyph::Sliders:
+        stroke({ { 4, 7 }, { 20, 7 } });
+        stroke({ { 4, 12 }, { 20, 12 } });
+        stroke({ { 4, 17 }, { 20, 17 } });
+        dot({ 9, 7 }, 1.9);
+        dot({ 15, 12 }, 1.9);
+        dot({ 8, 17 }, 1.9);
+        break;
+    case UiGlyph::ShieldCheck:
+        stroke({ { 12, 3 }, { 19, 5.5 }, { 19, 11 }, { 12, 21 }, { 5, 11 }, { 5, 5.5 } }, true);
+        stroke({ { 8.5, 12 }, { 11, 14.5 }, { 15.5, 9.5 } });
+        break;
+    case UiGlyph::Grid:
+        for (const QPointF &origin : { QPointF(4.5, 4.5), QPointF(13, 4.5), QPointF(4.5, 13), QPointF(13, 13) })
+            painter.drawRoundedRect(QRectF(origin, QSizeF(6.5, 6.5)), 1.5, 1.5);
+        break;
+    case UiGlyph::FolderOpen:
+        stroke({ { 3.5, 7 }, { 9.5, 7 }, { 11.5, 10 }, { 20.5, 10 }, { 20.5, 19.5 }, { 3.5, 19.5 } }, true);
+        break;
+    case UiGlyph::FolderPlus:
+        stroke({ { 3.5, 8 }, { 9.5, 8 }, { 11.5, 10.5 }, { 16.5, 10.5 }, { 16.5, 19 }, { 3.5, 19 } }, true);
+        stroke({ { 19.3, 16.8 }, { 19.3, 21.5 } });
+        stroke({ { 17, 19.2 }, { 21.7, 19.2 } });
+        break;
+    case UiGlyph::Terminal:
+        painter.drawRoundedRect(QRectF(3, 5, 18, 14), 2, 2);
+        stroke({ { 6.5, 9 }, { 9.5, 12 }, { 6.5, 15 } });
+        stroke({ { 12, 15.5 }, { 16.5, 15.5 } });
+        break;
+    case UiGlyph::Pencil:
+        stroke({ { 4.5, 19.5 }, { 5.5, 15.5 }, { 15.5, 5.5 }, { 18.5, 8.5 }, { 8.5, 18.5 } }, true);
+        stroke({ { 5.5, 15.5 }, { 8.5, 18.5 } });
+        break;
+    case UiGlyph::Trash:
+        stroke({ { 4.5, 7 }, { 19.5, 7 } });
+        stroke({ { 10, 7 }, { 10, 4.8 }, { 14, 4.8 }, { 14, 7 } });
+        stroke({ { 6.5, 7 }, { 7.5, 20 }, { 16.5, 20 }, { 17.5, 7 } });
+        stroke({ { 10, 10.5 }, { 10, 16.5 } });
+        stroke({ { 12, 10.5 }, { 12, 16.5 } });
+        stroke({ { 14, 10.5 }, { 14, 16.5 } });
+        break;
+    case UiGlyph::Collapse:
+        stroke({ { 6, 5.5 }, { 12, 10.5 }, { 18, 5.5 } });
+        stroke({ { 6, 18.5 }, { 12, 13.5 }, { 18, 18.5 } });
+        break;
+    case UiGlyph::Alert:
+        stroke({ { 12, 4 }, { 21, 20 }, { 3, 20 } }, true);
+        stroke({ { 12, 10 }, { 12, 14.5 } });
+        dot({ 12, 17.2 }, 1.1);
+        break;
+    case UiGlyph::Clear: {
+        QPainterPath arc;
+        for (int degrees = 50; degrees >= -230; degrees -= 18) {
+            const double rad = degrees * 3.14159265 / 180.0;
+            const QPointF point(12.0 + 7.5 * std::cos(rad), 12.0 - 7.5 * std::sin(rad));
+            if (degrees == 50)
+                arc.moveTo(point);
+            else
+                arc.lineTo(point);
+        }
+        painter.drawPath(arc);
+        stroke({ { 16.8, 17.7 }, { 13.4, 17.9 } });
+        stroke({ { 16.8, 17.7 }, { 16.9, 14.5 } });
+        break;
+    }
+    case UiGlyph::Close:
+        stroke({ { 6.5, 6.5 }, { 17.5, 17.5 } });
+        stroke({ { 17.5, 6.5 }, { 6.5, 17.5 } });
+        break;
+    case UiGlyph::ChevronLeft:
+        stroke({ { 14.5, 5 }, { 7.5, 12 }, { 14.5, 19 } });
+        break;
+    case UiGlyph::ChevronRight:
+        stroke({ { 9.5, 5 }, { 16.5, 12 }, { 9.5, 19 } });
+        break;
+    case UiGlyph::Eye: {
+        QPainterPath outline;
+        outline.moveTo(2.5, 12);
+        outline.quadTo(12, 4.5, 21.5, 12);
+        outline.quadTo(12, 19.5, 2.5, 12);
+        painter.drawPath(outline);
+        painter.drawEllipse(QRectF(9, 9, 6, 6));
+        dot({ 12, 12 }, 1.4);
+        break;
+    }
+    case UiGlyph::LogLines:
+        stroke({ { 5, 6.5 }, { 19, 6.5 } });
+        stroke({ { 5, 12 }, { 19, 12 } });
+        stroke({ { 5, 17.5 }, { 13.5, 17.5 } });
+        break;
+    case UiGlyph::Monitor:
+        painter.drawRoundedRect(QRectF(4, 4.5, 16, 11), 2, 2);
+        stroke({ { 12, 15.5 }, { 12, 19.5 } });
+        stroke({ { 8, 19.5 }, { 16, 19.5 } });
+        break;
+    case UiGlyph::Drive:
+        painter.drawRoundedRect(QRectF(3, 7.5, 18, 9), 2, 2);
+        stroke({ { 5.5, 12 }, { 9.5, 12 } });
+        dot({ 16.8, 12 }, 1.3);
+        break;
+    }
+    painter.end();
+
+    const QIcon icon(pixmap);
+    cache.insert(key, icon);
+    return icon;
+}
+} // namespace
+
 QIcon get(const QStringList &names, QStyle::StandardPixmap fallback)
 {
+    // Built-in glyphs first: consistent modern set on every platform, and no
+    // two activities share a picture. Theme/stock icons only as fallback
+    // for names without a glyph.
+    for (const QString &name : names) {
+        const auto it = uiGlyphs().constFind(name);
+        if (it != uiGlyphs().constEnd())
+            return drawnUiIcon(it.value());
+    }
     for (const QString &name : names) {
         if (const QIcon icon = QIcon::fromTheme(name); !icon.isNull())
             return icon;

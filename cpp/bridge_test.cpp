@@ -443,18 +443,18 @@ while True:
         auto *paletteMime = new QMimeData;
         paletteMime->setData(QStringLiteral("application/x-fastide-palette"),
                              QStringLiteral("{\"id\":\"bold\"}").toUtf8());
-        QDragEnterEvent paletteEnter(QPointF(5, 5), Qt::CopyAction, paletteMime, Qt::LeftButton, Qt::NoModifier);
+        QDragEnterEvent paletteEnter(QPoint(5, 5), Qt::CopyAction, paletteMime, Qt::LeftButton, Qt::NoModifier);
         QCoreApplication::sendEvent(editor.viewport(), &paletteEnter);
-        QDropEvent paletteDrop(QPointF(5, 5), Qt::CopyAction, paletteMime, Qt::LeftButton, Qt::NoModifier);
+        QDropEvent paletteDrop(QPoint(5, 5), Qt::CopyAction, paletteMime, Qt::LeftButton, Qt::NoModifier);
         QCoreApplication::sendEvent(editor.viewport(), &paletteDrop);
         delete paletteMime;
         check(droppedJson.contains(QStringLiteral("bold")), "palette drop reaches owner");
 
         auto *fileMime = new QMimeData;
         fileMime->setUrls({ QUrl::fromLocalFile(QStringLiteral("/tmp/pic.png")) });
-        QDragEnterEvent fileEnter(QPointF(5, 5), Qt::CopyAction, fileMime, Qt::LeftButton, Qt::NoModifier);
+        QDragEnterEvent fileEnter(QPoint(5, 5), Qt::CopyAction, fileMime, Qt::LeftButton, Qt::NoModifier);
         QCoreApplication::sendEvent(editor.viewport(), &fileEnter);
-        QDropEvent fileDrop(QPointF(5, 5), Qt::CopyAction, fileMime, Qt::LeftButton, Qt::NoModifier);
+        QDropEvent fileDrop(QPoint(5, 5), Qt::CopyAction, fileMime, Qt::LeftButton, Qt::NoModifier);
         QCoreApplication::sendEvent(editor.viewport(), &fileDrop);
         delete fileMime;
         check(droppedFiles.size() == 1 && droppedFiles.first().endsWith(QStringLiteral("pic.png")),

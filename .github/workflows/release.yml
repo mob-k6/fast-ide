@@ -117,7 +117,7 @@ jobs:
           linuxdeploy --appimage-extract-and-run --appdir "$APPDIR" \
             --desktop-file assets/fast-ide.desktop \
             --icon-file assets/fast-ide.svg \
-            --exec build/fast-ide \
+            --executable build/fast-ide \
             --plugin qt
 
       - name: Generate AppImage (Linux)
@@ -130,7 +130,7 @@ jobs:
           linuxdeploy --appimage-extract-and-run --appdir "$APPDIR" \
             --desktop-file assets/fast-ide.desktop \
             --icon-file assets/fast-ide.svg \
-            --exec build/fast-ide \
+            --executable build/fast-ide \
             --plugin qt \
             --output appimage \
             --appimage "$OUTPUT"

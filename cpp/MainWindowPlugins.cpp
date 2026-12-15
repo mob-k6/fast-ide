@@ -274,6 +274,115 @@ void MainWindow::installMarketplaceEntry(const QString &name, const QString &kin
     });
 }
 
+void MainWindow::loadPluginFile(const QString &path)
+{
+    const QFileInfo info(path);
+    if (!info.isFile()) {
+        showStatus(QStringLiteral("Plugin file not found: %1").arg(displayPath(path)), 4000);
+        return;
+    }
+    const QString fileName = info.fileName();
+    const QString suffix = info.suffix().toLower();
+    const bool native = suffix == QLatin1String("so") || suffix == QLatin1String("dll")
+        || suffix == QLatin1String("dylib");
+
+    if (native) {
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly)) {
+            showStatus(QStringLiteral("Cannot read plugin file: %1").arg(displayPath(path)), 4000);
+            return;
+        }
+        const QByteArray magic = file.read(4);
+        file.close();
+        const auto byteAt = [&magic](int i) {
+            return i < magic.size() ? static_cast<unsigned char>(magic.at(i)) : 0;
+        };
+        bool ok = false;
+        if (suffix == QLatin1String("dll"))
+            ok = magic.size() >= 2 && byteAt(0) == 0x4d && byteAt(1) == 0x5a; // MZ
+        else if (suffix == QLatin1String("dylib"))
+            ok = magic.size() >= 4
+                && ((byteAt(0) == 0xfe && byteAt(1) == 0xed && byteAt(2) == 0xfa)
+                    || (byteAt(0) == 0xcf && byteAt(1) == 0xfa && byteAt(2) == 0xed)
+                    || (byteAt(0) == 0xca && byteAt(1) == 0xfe && byteAt(2) == 0xba)
+                    || (byteAt(0) == 0xbe && byteAt(1) == 0xba && byteAt(2) == 0xfe));
+        else
+            ok = magic.size() >= 4 && byteAt(0) == 0x7f && byteAt(1) == 'E' && byteAt(2) == 'L'
+                && byteAt(3) == 'F';
+        if (!ok) {
+            appendOutput(QStringLiteral("Refusing invalid native library \"%1\"; nothing loaded.\n")
+                             .arg(displayPath(path)),
+                         true);
+            showStatus(QStringLiteral("Not a valid %1 plugin library").arg(suffix), 4000);
+            return;
+        }
+        if (QMessageBox::warning(
+                this, QStringLiteral("Load native plugin?"),
+                QStringLiteral("\"%1\" is a native shared library. It will run inside Fast IDE "
+                               "with your user permissions and cannot be sandboxed.\n\nLoad it anyway?")
+                    .arg(fileName),
+                QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel)
+            != QMessageBox::Yes) {
+            showStatus(QStringLiteral("Plugin load cancelled: %1").arg(fileName), 3000);
+            return;
+        }
+        const QString dir = m_plugins.user_plugin_dir();
+        QDir().mkpath(dir);
+        const QString target = dir + QLatin1Char('/') + fileName;
+        if (QFile::exists(target))
+            QFile::remove(target);
+        if (!QFile::copy(path, target)) {
+            appendOutput(QStringLiteral("Failed to load plugin \"%1\".\n").arg(displayPath(path)), true);
+            showStatus(QStringLiteral("Failed to load plugin: %1").arg(fileName), 4000);
+            return;
+        }
+        appendOutput(QStringLiteral("Loaded plugin \"%1\" -> %2\n").arg(fileName, displayPath(target)));
+        refreshLanguages();
+        showStatus(QStringLiteral("Plugin loaded: %1 (restart to fully unload a replaced one)").arg(fileName),
+                   5000);
+        return;
+    }
+
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        showStatus(QStringLiteral("Cannot read plugin file: %1").arg(displayPath(path)), 4000);
+        return;
+    }
+    const QByteArray bytes = file.readAll();
+    const QJsonDocument document = QJsonDocument::fromJson(bytes);
+    if (!document.isObject()) {
+        appendOutput(QStringLiteral("Refusing invalid JSON plugin \"%1\"; nothing loaded.\n")
+                         .arg(displayPath(path)),
+                     true);
+        showStatus(QStringLiteral("Not a valid JSON plugin file"), 4000);
+        return;
+    }
+    const QJsonObject object = document.object();
+    const QString sha = QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
+    QString kind;
+    QString targetName = fileName;
+    if (object.contains(QStringLiteral("palette")) || fileName.endsWith(QStringLiteral(".palette.json"))) {
+        kind = QStringLiteral("json");
+        if (!fileName.endsWith(QStringLiteral(".palette.json")))
+            targetName = info.completeBaseName() + QStringLiteral(".palette.json");
+    } else if (object.contains(QStringLiteral("extensions"))) {
+        kind = QStringLiteral("json");
+    } else if (object.contains(QStringLiteral("ui")) || object.contains(QStringLiteral("editor"))) {
+        kind = QStringLiteral("theme");
+    } else {
+        appendOutput(QStringLiteral("Unrecognised plugin file \"%1\" (needs \"extensions\", "
+                                    "\"palette\", or theme colours); nothing loaded.\n")
+                         .arg(displayPath(path)),
+                     true);
+        showStatus(QStringLiteral("Unrecognised plugin file: %1").arg(fileName), 4000);
+        return;
+    }
+    // Reuse the marketplace installer: SHA-256 verified, written into the
+    // user plugins/themes folder, languages/themes/palette refreshed.
+    installMarketplaceEntry(info.baseName(), kind, QString(), targetName,
+                            QString::fromUtf8(bytes), sha);
+}
+
 void MainWindow::loadProjectConfig()
 {
     m_projectLanguages.clear();
@@ -362,6 +471,10 @@ void MainWindow::showPlugins()
         refreshLanguages();
         refreshThemes();
         applyTheme();
+        dialog.setReport(pluginReport());
+    });
+    connect(&dialog, &PluginsDialog::loadPluginFileRequested, this, [this, &dialog](const QString &path) {
+        loadPluginFile(path);
         dialog.setReport(pluginReport());
     });
     dialog.exec();

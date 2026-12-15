@@ -307,12 +307,32 @@ PluginsDialog::PluginsDialog(const QString &report, QWidget *parent)
     auto *reload = new QPushButton(QStringLiteral("Reload Plugins"), this);
     connect(reload, &QPushButton::clicked, this, &PluginsDialog::reloadRequested);
 
+    auto *load = new QPushButton(QStringLiteral("Load Plugin from File..."), this);
+    load->setToolTip(QStringLiteral("Install a language manifest (.json), palette "
+                                    "(*.palette.json), theme (.json) or native plugin "
+                                    "(.so/.dll/.dylib) from disk"));
+    connect(load, &QPushButton::clicked, this, [this] {
+        const QString path = QFileDialog::getOpenFileName(
+            this, QStringLiteral("Load plugin file"), QDir::homePath(),
+            QStringLiteral("Plugin files (*.json *.so *.dll *.dylib);;"
+                           "JSON manifests (*.json);;"
+                           "Native libraries (*.so *.dll *.dylib);;"
+                           "All files (*)"));
+        if (!path.isEmpty())
+            emit loadPluginFileRequested(path);
+    });
+
+    auto *row = new QHBoxLayout;
+    row->addWidget(load);
+    row->addStretch(1);
+    row->addWidget(reload);
+
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
 
     auto *layout = new QVBoxLayout(this);
     layout->addWidget(m_report, 1);
-    layout->addWidget(reload);
+    layout->addLayout(row);
     layout->addWidget(buttons);
 }
 

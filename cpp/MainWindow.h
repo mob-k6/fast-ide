@@ -135,6 +135,8 @@ private:
     void installMarketplaceEntry(const QString &name, const QString &kind, const QString &url,
                                  const QString &fileName, const QString &payload,
                                  const QString &sha256);
+    // Install a plugin/theme file the user picked from disk, then refresh.
+    void loadPluginFile(const QString &path);
     int motionMs(int durationMs) const { return m_animationsEnabled ? durationMs : 0; }
     QString pluginReport() const;
     void showStatus(const QString &text, int ms = 3000);

@@ -172,9 +172,11 @@ jobs:
           - os: windows-2022
             arch: x86_64
             qt_arch: win64_msvc2022_64
+            qt_dir: msvc2022_64
           - os: windows-11-arm
             arch: aarch64
             qt_arch: win64_msvc2022_arm64_cross_compiled
+            qt_dir: msvc2022_arm64
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -191,7 +193,8 @@ jobs:
           # base package already ships qtbase (Core/Gui/Widgets/Network), qtsvg, qttools
           aqt install-qt windows desktop 6.8.0 ${{ matrix.qt_arch }} `
             --output "$env:RUNNER_TEMP/qt"
-          Write-Host "QT_PREFIX=$env:RUNNER_TEMP/qt/6.8.0/${{ matrix.qt_arch }}" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $qt = Join-Path $env:RUNNER_TEMP "qt/6.8.0/${{ matrix.qt_dir }}"
+          Add-Content -Path $env:GITHUB_ENV -Value "QT_PREFIX=$qt"
 
       - name: Cache Rust & build output
         uses: actions/cache@v4

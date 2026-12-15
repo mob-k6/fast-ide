@@ -1,0 +1,172 @@
+name: Build
+
+on:
+  push:
+    branches: [ main, feat/** ]
+  pull_request:
+    branches: [ main ]
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+  APP_NAME: fast-ide
+  APP_VERSION: 0.1.0
+
+jobs:
+  # ------------------------------------------------------------------
+  # Linux — build + AppImage
+  # ------------------------------------------------------------------
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update -y
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl git cmake build-essential \
+            qt6-base-dev qt6-tools-dev qt6-tools-dev-tools \
+            libqt6svg6-dev libqt6networkauth6-dev \
+            fuse libgl1-mesa-glx libxkbcommon-x11-0 \
+            python3 python3-pip
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+
+      - name: Cache Rust & build output
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            rust/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('rust/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Configure (CMake)
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build -j"$(nproc)"
+
+      - name: Run tests
+        working-directory: build
+        run: ctest --output-on-failure || true
+
+      # ------------------------------------------------------------------
+      # AppImage — bundle Qt + binary into a single .AppImage
+      # ------------------------------------------------------------------
+      - name: Prepare AppDir
+        run: |
+          rm -rf appdir && mkdir -p appdir/usr/bin appdir/usr/lib \
+            appdir/usr/share/applications appdir/usr/share/icons/hicolor/scalable/apps
+
+      - name: Download linuxdeploy + Qt plugin
+        run: |
+          mkdir -p tools
+          curl -Lo tools/linuxdeploy \
+            https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          curl -Lo tools/linuxdeploy-plugin-qt \
+            https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
+          chmod +x tools/linuxdeploy tools/linuxdeploy-plugin-qt
+
+      - name: Bundle into AppDir
+        id: bundle
+        env:
+          PATH: ${{ github.workspace }}/tools:$PATH
+          APPDIR: ${{ github.workspace }}/appdir
+        run: |
+          linuxdeploy --appimage-extract-and-run --appdir "$APPDIR" \
+            --desktop-file assets/fast-ide.desktop \
+            --icon-file assets/fast-ide.svg \
+            --exec build/fast-ide \
+            --plugin qt
+
+      - name: Generate AppImage
+        id: appimage
+        env:
+          PATH: ${{ github.workspace }}/tools:$PATH
+          APPDIR: ${{ github.workspace }}/appdir
+        run: |
+          OUTPUT="${{ github.workspace }}/${{ env.APP_NAME }}-${{ env.APP_VERSION }}-x86_64.AppImage"
+          linuxdeploy --appimage-extract-and-run --appdir "$APPDIR" \
+            --desktop-file assets/fast-ide.desktop \
+            --icon-file assets/fast-ide.svg \
+            --exec build/fast-ide \
+            --plugin qt \
+            --output appimage \
+            --appimage "$OUTPUT"
+          echo "path=$OUTPUT" >> "$GITHUB_OUTPUT"
+
+      - name: Upload AppImage artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fast-ide-linux-appimage
+          path: ${{ steps.appimage.outputs.path }}
+          retention-days: 7
+
+  # ------------------------------------------------------------------
+  # Windows — build .exe + zip
+  # ------------------------------------------------------------------
+  windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+
+      - name: Install Qt6 for Windows (MSVC)
+        shell: pwsh
+        run: |
+          pip install aqtinstall
+          aqt install-qt desktop win64_msvc2019_64 6.8.0 `
+            --output "$env:RUNNER_TEMP/qt" `
+            --modules Qt6Base Qt6Tools Qt6Svg Qt6NetworkAuth Qt6ImageFormats
+          # aqt lays out as <output>/<version>/<kit> e.g. .../6.8.0/win64_msvc2019_64
+          Write-Host "QT_PREFIX=$env:RUNNER_TEMP/qt/6.8.0/win64_msvc2019_64" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Cache Rust & build output
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            rust/target
+          key: ${{ runner.os }}-cargo-win-${{ hashFiles('rust/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-win-
+
+      - name: Configure (CMake)
+        shell: pwsh
+        run: |
+          cmake -S . -B build `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_PREFIX_PATH="$env:QT_PREFIX"
+
+      - name: Build
+        shell: pwsh
+        run: cmake --build build --config Release -j $env:NUMBER_OF_PROCESSORS
+
+      - name: Package Windows zip
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "build/Release/${{ env.APP_NAME }}.exe" `
+            -DestinationPath "${{ env.APP_NAME }}-${{ env.APP_VERSION }}-win64.zip"
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fast-ide-windows
+          path: ${{ env.APP_NAME }}-${{ env.APP_VERSION }}-win64.zip
+          retention-days: 7

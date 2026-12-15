@@ -2,9 +2,9 @@ name: Build
 
 on:
   push:
-    branches: [ main, feat/** ]
+    branches: [ master, feat/** ]
   pull_request:
-    branches: [ main ]
+    branches: [ master ]
 
 env:
   CARGO_TERM_COLOR: always
@@ -14,7 +14,7 @@ env:
 
 jobs:
   # ------------------------------------------------------------------
-  # Linux — x86_64 and aarch64 AppImage
+  # Linux — x86_64 and aarch64 AppImage (native runners, no cross-compile)
   # ------------------------------------------------------------------
   linux:
     runs-on: ${{ matrix.os }}
@@ -71,6 +71,7 @@ jobs:
 
       # ------------------------------------------------------------------
       # AppImage — bundle Qt + binary into a single .AppImage
+      # linuxdeploy: --executable (not --exec), --plugin qt, --output appimage
       # ------------------------------------------------------------------
       - name: Prepare AppDir
         run: |
@@ -87,7 +88,6 @@ jobs:
           chmod +x tools/linuxdeploy tools/linuxdeploy-plugin-qt
 
       - name: Bundle into AppDir
-        id: bundle
         env:
           PATH: ${{ github.workspace }}/tools:$PATH
           APPDIR: ${{ github.workspace }}/appdir
@@ -124,7 +124,7 @@ jobs:
           retention-days: 7
 
   # ------------------------------------------------------------------
-  # Windows — x86_64 and arm64 .exe + zip
+  # Windows — x86_64 and arm64 .exe + zip (native runners)
   # ------------------------------------------------------------------
   windows:
     runs-on: ${{ matrix.os }}
@@ -151,11 +151,11 @@ jobs:
         shell: pwsh
         run: |
           pip install aqtinstall
-          aqt install-qt windows ${{ matrix.qt_arch }} 6.7.2 `
+          # aqt host is "windows" (not "desktop")
+          aqt install-qt windows ${{ matrix.qt_arch }} 6.8.0 `
             --output "$env:RUNNER_TEMP/qt" `
             --modules Qt6Base Qt6Tools Qt6Svg Qt6NetworkAuth Qt6ImageFormats
-          # aqt lays out as <output>/<version>/<arch> e.g. .../6.7.2/win64_msvc2019_64
-          Write-Host "QT_PREFIX=$env:RUNNER_TEMP/qt/6.7.2/${{ matrix.qt_arch }}" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "QT_PREFIX=$env:RUNNER_TEMP/qt/6.8.0/${{ matrix.qt_arch }}" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Cache Rust & build output
         uses: actions/cache@v4

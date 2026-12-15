@@ -16,7 +16,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Linux
+          # Linux — native runners (no cross-compilation)
           - os: ubuntu-24.04
             arch: x86_64
             linuxdeploy_arch: x86_64
@@ -25,7 +25,7 @@ jobs:
             arch: aarch64
             linuxdeploy_arch: aarch64
             kind: linux
-          # Windows
+          # Windows — native runners (no cross-compilation)
           - os: windows-latest
             arch: x86_64
             qt_arch: win64_msvc2019_64
@@ -66,10 +66,10 @@ jobs:
         shell: pwsh
         run: |
           pip install aqtinstall
-          aqt install-qt windows ${{ matrix.qt_arch }} 6.7.2 `
+          aqt install-qt windows ${{ matrix.qt_arch }} 6.8.0 `
             --output "$env:RUNNER_TEMP/qt" `
             --modules Qt6Base Qt6Tools Qt6Svg Qt6NetworkAuth Qt6ImageFormats
-          Write-Host "QT_PREFIX=$env:RUNNER_TEMP/qt/6.7.2/${{ matrix.qt_arch }}" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "QT_PREFIX=$env:RUNNER_TEMP/qt/6.8.0/${{ matrix.qt_arch }}" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       # ---------------- Rust ----------------
       - name: Install Rust
@@ -146,15 +146,17 @@ jobs:
           echo "ZIP_PATH=${{ github.workspace }}/${{ env.APP_NAME }}-${{ env.APP_VERSION }}-${{ matrix.arch }}-win.zip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       # ---------------- Publish to release ----------------
-      - name: Upload asset to release
+      - name: Upload Windows asset to release
+        if: matrix.kind == 'windows'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          $tag = "${{ github.event.release.tag_name }}"
-          if ($env:APPIMAGE_PATH) {
-            gh release upload "$tag" $env:APPIMAGE_PATH --clobber
-          }
-          if ($env:ZIP_PATH) {
-            gh release upload "$tag" $env:ZIP_PATH --clobber
-          }
+          gh release upload "${{ github.event.release.tag_name }}" "${{ env.APP_NAME }}-${{ env.APP_VERSION }}-${{ matrix.arch }}-win.zip" --clobber
+      - name: Upload Linux asset to release
+        if: matrix.kind == 'linux'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          gh release upload "${{ github.event.release.tag_name }}" "${{ env.APP_NAME }}-${{ env.APP_VERSION }}-${{ matrix.arch }}.AppImage" --clobber

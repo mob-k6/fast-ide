@@ -668,7 +668,14 @@ fn sanitize_palette_items(items: &[Value]) -> Vec<Value> {
         let id = text("id");
         let label = text("label");
         let template = text("template");
-        if id.is_empty() || label.is_empty() || template.is_empty() || template.len() > 8000 {
+        let generator: String = text("generator")
+            .chars()
+            .filter(|c| c.is_ascii_lowercase() || *c == '-')
+            .take(16)
+            .collect();
+        if id.is_empty() || label.is_empty() || template.len() > 8000
+            || (template.is_empty() && generator.is_empty())
+        {
             continue;
         }
         let icon: String = text("icon")
@@ -724,6 +731,7 @@ fn sanitize_palette_items(items: &[Value]) -> Vec<Value> {
             "icon": icon,
             "category": category,
             "template": template,
+            "generator": generator,
             "wrapSelection": item.get("wrapSelection").and_then(Value::as_bool).unwrap_or(false),
             "fields": fields,
         }));

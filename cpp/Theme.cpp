@@ -258,6 +258,9 @@ QTabBar#BottomPanel QTabBar::tab:selected { background: {{panelBackground}}; col
 QTabWidget#BottomPanel QPlainTextEdit { background: {{panelBackground}}; border: none; }
 QWidget#BreadcrumbBar { background: {{codeBackground}}; border-bottom: 1px solid {{border}}; }
 QLabel#BreadcrumbLabel { color: {{mutedForeground}}; padding: 1px 10px; }
+QLabel#DesignerCategory { color: {{mutedForeground}}; font-weight: 600; font-size: 11px; padding: 10px 4px 3px; }
+QLabel#DesignerHint { color: {{mutedForeground}}; padding: 8px 6px; }
+QToolButton#PaletteButton { text-align: left; }
 QStatusBar { background: {{statusBackground}}; color: {{statusForeground}}; border-top: 1px solid {{border}}; }
 QStatusBar QLabel { padding: 1px 6px; color: {{statusForeground}}; }
 QLabel#StatusLanguage, QLabel#StatusLsp { color: {{mutedForeground}}; }

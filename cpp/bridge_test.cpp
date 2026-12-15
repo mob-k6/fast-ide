@@ -3,12 +3,16 @@
 
 #include <QApplication>
 #include <QCoreApplication>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QFile>
 #include <QEventLoop>
 #include <QKeyEvent>
+#include <QMimeData>
 #include <QTemporaryDir>
 #include <QTextCursor>
 #include <QTimer>
+#include <QUrl>
 
 #include <cstdio>
 
@@ -268,6 +272,67 @@ while True:
         editor.setPlainText(QString());
         editor.playMacro(steps);
         check(editor.toPlainText().trimmed() == QStringLiteral("int x;"), "macro playback reproduces text");
+
+        // Designer drops: palette MIME payload and file URLs reach the owner
+        // with the drop position, instead of inserting raw label text.
+        QString droppedJson;
+        QStringList droppedFiles;
+        QObject::connect(&editor, &CodeEditor::paletteDropRequested, &app,
+                         [&droppedJson](const QString &json, int, int) { droppedJson = json; });
+        QObject::connect(&editor, &CodeEditor::filesDropped, &app,
+                         [&droppedFiles](const QStringList &paths, int, int) { droppedFiles = paths; });
+        auto *paletteMime = new QMimeData;
+        paletteMime->setData(QStringLiteral("application/x-fastide-palette"),
+                             QStringLiteral("{\"id\":\"bold\"}").toUtf8());
+        QDragEnterEvent paletteEnter(QPointF(5, 5), Qt::CopyAction, paletteMime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(editor.viewport(), &paletteEnter);
+        QDropEvent paletteDrop(QPointF(5, 5), Qt::CopyAction, paletteMime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(editor.viewport(), &paletteDrop);
+        delete paletteMime;
+        check(droppedJson.contains(QStringLiteral("bold")), "palette drop reaches owner");
+
+        auto *fileMime = new QMimeData;
+        fileMime->setUrls({ QUrl::fromLocalFile(QStringLiteral("/tmp/pic.png")) });
+        QDragEnterEvent fileEnter(QPointF(5, 5), Qt::CopyAction, fileMime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(editor.viewport(), &fileEnter);
+        QDropEvent fileDrop(QPointF(5, 5), Qt::CopyAction, fileMime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(editor.viewport(), &fileDrop);
+        delete fileMime;
+        check(droppedFiles.size() == 1 && droppedFiles.first().endsWith(QStringLiteral("pic.png")),
+              "file drop reaches owner");
+    }
+
+    // Palettes + project trust gate: project-local plugins load only when
+    // the UI passes their file names as allowed; bad palette items drop out.
+    {
+        const QString project = directory.filePath(QStringLiteral("proj"));
+        QDir().mkpath(project + QStringLiteral("/.fast-ide/plugins"));
+        workspace.write_file(project + QStringLiteral("/.fast-ide/plugins/trustlang.json"),
+                             QStringLiteral("{\"id\":\"trustlang\",\"extensions\":[\"trust\"]}"));
+        check(!plugins.languages_gated(project, QStringLiteral("[]"))
+                   .contains(QStringLiteral("\"trustlang\"")),
+              "untrusted project plugin blocked");
+        check(plugins.languages_gated(project, QStringLiteral("[\"trustlang.json\"]"))
+                  .contains(QStringLiteral("\"trustlang\"")),
+              "trusted project plugin loads");
+
+        workspace.write_file(directory.filePath(QStringLiteral("fast-ide/plugins/sample.palette.json")),
+                             QStringLiteral("{\"id\":\"sample\",\"palette\":{\"languages\":[\"markdown\"],\"items\":["
+                                            "{\"id\":\"ok\",\"label\":\"Good Item\",\"icon\":\"format-heading\","
+                                            "\"category\":\"Text\",\"template\":\"# {{text}}\"},"
+                                            "{\"id\":\"bad\",\"label\":\"Bad Item\"}]}}"));
+        const QString palettes = plugins.palettes(QString(), QStringLiteral("[]"));
+        check(palettes.contains(QStringLiteral("Good Item")), "palette item loads");
+        check(!palettes.contains(QStringLiteral("Bad Item")), "invalid palette item rejected");
+
+        workspace.write_file(project + QStringLiteral("/.fast-ide/plugins/proj.palette.json"),
+                             QStringLiteral("{\"id\":\"proj\",\"palette\":{\"languages\":[\"markdown\"],\"items\":["
+                                            "{\"id\":\"p\",\"label\":\"Project Item\",\"template\":\"x\"}]}}"));
+        check(!plugins.palettes(project, QStringLiteral("[]")).contains(QStringLiteral("Project Item")),
+              "untrusted project palette blocked");
+        check(plugins.palettes(project, QStringLiteral("[\"proj.palette.json\"]"))
+                  .contains(QStringLiteral("Project Item")),
+              "trusted project palette loads");
     }
 
     // Saving an edited theme writes a user theme file that reloads.

@@ -41,8 +41,24 @@ Returns the full language table as JSON:
 
 Built-ins come first; a plugin with the same `id` replaces a built-in. Plugins
 are searched in the user plugin folder and (optionally) `<project>/.fast-ide/plugins`.
-Shared libraries (`.so`) load last so a `.so` wins over a manifest with the same
-id.
+Shared libraries (`.so`/`.dll`/`.dylib` by OS) load last so a native plugin
+wins over a manifest with the same id.
+
+`languages()` does **not** load project-local plugins (untrusted by default).
+Use `languages_gated(project_root, allowed)` where `allowed` is a JSON array
+of bare file names the user has approved (hash-pinned by the caller); only
+those project files load, plus everything in the user folder.
+
+### `palettes(project_root, allowed) -> QString`
+
+Returns designer palettes as JSON: `{"palettes": [{"id", "languages",
+"items": [{"id","label","icon","category","template","generator",
+"wrapSelection","fields": [{"name","kind","prompt","default"}]}],
+"file"}], "errors": [...]}` from `*.palette.json` manifests and native
+`fastide_plugin_info()` `paletteItems`. Items are validated/sanitized
+(template ≤ 8000 chars, field kinds `text|url|number|file`); `generator:
+"table"` builds a GFM table from `rows`/`cols`. `allowed` gates project-local
+files exactly like `languages_gated`.
 
 ### `expand(command, file, project_root, interpreter) -> QString`
 

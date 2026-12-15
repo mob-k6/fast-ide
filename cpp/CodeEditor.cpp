@@ -2,7 +2,10 @@
 
 #include <QAbstractItemView>
 #include <QCompleter>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QEvent>
+#include <QMimeData>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
@@ -725,6 +728,43 @@ void CodeEditor::onTextChanged()
 {
     clearFolds();
     refreshHighlights();
+}
+
+void CodeEditor::dragEnterEvent(QDragEnterEvent *event)
+{
+    const QMimeData *mime = event->mimeData();
+    if (mime->hasFormat(QStringLiteral("application/x-fastide-palette")) || mime->hasUrls()) {
+        event->acceptProposedAction();
+        return;
+    }
+    QPlainTextEdit::dragEnterEvent(event);
+}
+
+void CodeEditor::dropEvent(QDropEvent *event)
+{
+    const QMimeData *mime = event->mimeData();
+    const QTextCursor cursor = cursorForPosition(event->position().toPoint());
+    const int line = cursor.blockNumber();
+    const int column = cursor.position() - cursor.block().position();
+    if (mime->hasFormat(QStringLiteral("application/x-fastide-palette"))) {
+        emit paletteDropRequested(QString::fromUtf8(mime->data(QStringLiteral("application/x-fastide-palette"))),
+                                  line, column);
+        event->acceptProposedAction();
+        return;
+    }
+    if (mime->hasUrls()) {
+        QStringList paths;
+        for (const QUrl &url : mime->urls()) {
+            if (url.isLocalFile())
+                paths.append(url.toLocalFile());
+        }
+        if (!paths.isEmpty()) {
+            emit filesDropped(paths, line, column);
+            event->acceptProposedAction();
+            return;
+        }
+    }
+    QPlainTextEdit::dropEvent(event);
 }
 
 void CodeEditor::mousePressEvent(QMouseEvent *event)

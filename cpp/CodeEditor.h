@@ -12,6 +12,8 @@ class LineNumberArea;
 class CodeHighlighter;
 class QCompleter;
 class QStringListModel;
+class QDragEnterEvent;
+class QDropEvent;
 
 // One completion entry from an LSP server (or a local fallback source).
 struct CompletionCandidate
@@ -69,6 +71,12 @@ signals:
     void cursorMoved(int line, int column);
     void hoverRequested(int line, int column);
     void completionRequested(int line, int column);
+    // A designer-palette item (JSON) dropped at a position; the owner prompts
+    // for its fields and inserts the expanded template there.
+    void paletteDropRequested(const QString &itemJson, int line, int column);
+    // Local files dropped from the OS/Explorer (image/md insertion policy
+    // belongs to the owner).
+    void filesDropped(const QStringList &paths, int line, int column);
     void fileNameChanged();
 
 protected:
@@ -76,6 +84,8 @@ protected:
     void resizeEvent(QResizeEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
+    void dragEnterEvent(QDragEnterEvent *event) override;
+    void dropEvent(QDropEvent *event) override;
 
 private slots:
     void updateGutterWidth();

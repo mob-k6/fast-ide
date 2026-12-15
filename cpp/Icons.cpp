@@ -24,7 +24,8 @@ enum class UiGlyph
     FilePlus, FileOpen, Save, Search, SearchFiles, Play, Stop, Gear, Sliders,
     ShieldCheck, Grid, FolderOpen, FolderPlus, Terminal, Pencil, Trash,
     Collapse, Alert, Clear, Close, ChevronLeft, ChevronRight, Eye, LogLines,
-    Monitor, Drive,
+    Monitor, Drive, Heading, Bold, Italic, Strike, CodeText, Link, Image,
+    List, OrderedList, TaskList, Table, Quote, Callout, Component,
 };
 
 const QHash<QString, UiGlyph> &uiGlyphs()
@@ -67,6 +68,21 @@ const QHash<QString, UiGlyph> &uiGlyphs()
         { QStringLiteral("computer"), UiGlyph::Monitor },
         { QStringLiteral("user-desktop"), UiGlyph::Monitor },
         { QStringLiteral("drive-harddisk"), UiGlyph::Drive },
+        { QStringLiteral("format-heading"), UiGlyph::Heading },
+        { QStringLiteral("format-text-bold"), UiGlyph::Bold },
+        { QStringLiteral("format-text-italic"), UiGlyph::Italic },
+        { QStringLiteral("format-text-strikethrough"), UiGlyph::Strike },
+        { QStringLiteral("format-text-code"), UiGlyph::CodeText },
+        { QStringLiteral("format-link"), UiGlyph::Link },
+        { QStringLiteral("format-image"), UiGlyph::Image },
+        { QStringLiteral("format-list"), UiGlyph::List },
+        { QStringLiteral("format-list-ordered"), UiGlyph::OrderedList },
+        { QStringLiteral("format-list-task"), UiGlyph::TaskList },
+        { QStringLiteral("format-table"), UiGlyph::Table },
+        { QStringLiteral("format-quote"), UiGlyph::Quote },
+        { QStringLiteral("callout-message"), UiGlyph::Callout },
+        { QStringLiteral("component-brackets"), UiGlyph::Component },
+        { QStringLiteral("edit-design"), UiGlyph::Pencil },
     };
     return glyphs;
 }
@@ -113,6 +129,16 @@ QIcon drawnUiIcon(UiGlyph glyph)
         painter.setPen(Qt::NoPen);
         painter.drawEllipse(center, radius, radius);
         painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen(ink, 1.7));
+    };
+    auto glyphText = [&painter, &ink](const QString &text, int pixelSize, bool bold, bool italic = false) {
+        QFont font(QStringLiteral("Sans Serif"));
+        font.setPixelSize(pixelSize);
+        font.setBold(bold);
+        font.setItalic(italic);
+        painter.setFont(font);
+        painter.setPen(ink);
+        painter.drawText(QRectF(1, 2, 22, 20), Qt::AlignCenter, text);
         painter.setPen(QPen(ink, 1.7));
     };
     auto page = [&stroke](bool fold) {
@@ -267,6 +293,74 @@ QIcon drawnUiIcon(UiGlyph glyph)
         painter.drawRoundedRect(QRectF(3, 7.5, 18, 9), 2, 2);
         stroke({ { 5.5, 12 }, { 9.5, 12 } });
         dot({ 16.8, 12 }, 1.3);
+        break;
+    case UiGlyph::Heading:
+        glyphText(QStringLiteral("H"), 15, true);
+        break;
+    case UiGlyph::Bold:
+        glyphText(QStringLiteral("B"), 15, true);
+        break;
+    case UiGlyph::Italic:
+        glyphText(QStringLiteral("I"), 15, false, true);
+        break;
+    case UiGlyph::Strike:
+        glyphText(QStringLiteral("S"), 15, true);
+        stroke({ { 4.5, 12 }, { 19.5, 12 } });
+        break;
+    case UiGlyph::CodeText:
+        glyphText(QStringLiteral("</>"), 10, true);
+        break;
+    case UiGlyph::Component:
+        glyphText(QStringLiteral("{}"), 12, true);
+        break;
+    case UiGlyph::Quote:
+        glyphText(QStringLiteral("\""), 18, true);
+        break;
+    case UiGlyph::Link:
+        for (const QPointF &center : { QPointF(9, 15), QPointF(15, 9) }) {
+            painter.save();
+            painter.translate(center);
+            painter.rotate(-45);
+            painter.drawEllipse(QRectF(-6, -3.2, 12, 6.4));
+            painter.restore();
+        }
+        break;
+    case UiGlyph::Image:
+        painter.drawRoundedRect(QRectF(4, 5, 16, 14), 2, 2);
+        painter.drawEllipse(QRectF(14.5, 7, 3.5, 3.5));
+        stroke({ { 5, 18 }, { 10, 12.5 }, { 13.5, 15.5 }, { 16.5, 13 }, { 19, 18 } });
+        break;
+    case UiGlyph::List:
+        for (const double y : { 7.0, 12.0, 17.0 }) {
+            dot({ 6, y }, 1.3);
+            stroke({ { 10, y }, { 20, y } });
+        }
+        break;
+    case UiGlyph::OrderedList:
+        for (const double y : { 7.0, 12.0, 17.0 }) {
+            painter.drawRect(QRectF(4.3, y - 1.7, 3.4, 3.4));
+            stroke({ { 9.5, y }, { 20, y } });
+        }
+        break;
+    case UiGlyph::TaskList:
+        painter.drawRect(QRectF(4, 5.5, 5, 5));
+        stroke({ { 5.3, 8 }, { 6.6, 9.3 }, { 8.2, 6.2 } });
+        stroke({ { 11.5, 8 }, { 20, 8 } });
+        painter.drawRect(QRectF(4, 13.5, 5, 5));
+        stroke({ { 11.5, 16 }, { 20, 16 } });
+        break;
+    case UiGlyph::Table:
+        painter.drawRect(QRectF(4, 5, 16, 14));
+        stroke({ { 9.3, 5 }, { 9.3, 19 } });
+        stroke({ { 14.6, 5 }, { 14.6, 19 } });
+        stroke({ { 4, 9.6 }, { 20, 9.6 } });
+        stroke({ { 4, 14.3 }, { 20, 14.3 } });
+        break;
+    case UiGlyph::Callout:
+        painter.drawRoundedRect(QRectF(4, 5.5, 16, 11), 2, 2);
+        stroke({ { 8, 16.5 }, { 8, 20.5 }, { 12.5, 16.5 } });
+        stroke({ { 7, 9.5 }, { 17, 9.5 } });
+        stroke({ { 7, 13 }, { 14, 13 } });
         break;
     }
     painter.end();

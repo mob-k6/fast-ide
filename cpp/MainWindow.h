@@ -38,6 +38,7 @@ class QTextBrowser;
 class QTimer;
 class QToolBar;
 class QTreeView;
+class QVBoxLayout;
 
 class MainWindow : public QMainWindow
 {
@@ -64,6 +65,12 @@ private:
     void createPreview();
     void togglePreview(bool on);
     void refreshPreview();
+    void createDesigner();
+    void toggleDesigner(bool on);
+    void refreshDesignerPalette();
+    // Prompt for a palette item's fields and insert the expanded template
+    // (at line/column when >= 0, else at the editor cursor/selection).
+    void insertPaletteItemFor(CodeEditor *editor, const QJsonObject &item, int line, int column);
 
     void loadSettings();
     void saveSettings();
@@ -261,6 +268,10 @@ private:
     QTextBrowser *m_preview = nullptr;
     QDockWidget *m_previewDock = nullptr;
     QTimer *m_previewTimer = nullptr;
+    QDockWidget *m_designerDock = nullptr;
+    QVBoxLayout *m_designerLayout = nullptr;
+    QAction *m_designerAction = nullptr;
+    QString m_designerSignature;
     QAction *m_animationsAction = nullptr;
     QLabel *m_consolePrompt = nullptr;
     bool m_terminalIsPython = false;

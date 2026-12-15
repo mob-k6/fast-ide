@@ -208,50 +208,86 @@ fn string_list(value: Option<&Value>) -> Vec<String> {
 }
 
 
-/// Shared-library plugins: `*.so` files exporting
+/// Shared-library plugins: `*.so` (Linux) / `*.dll` (Windows) exporting
 /// `const char *fastide_languages_json(void)` returning a JSON array of
 /// language objects (same fields as a manifest). The single fast-ide binary
-/// dlopens them at runtime; handles are intentionally never dlclose()d.
+/// loads them at runtime; handles are intentionally never unloaded.
 /// shortcut: plugins stay loaded for the process lifetime, reload = restart.
 mod shared_lib {
-    use std::ffi::{c_char, c_int, c_void, CString};
+    use std::ffi::{c_char, CString};
     use std::path::Path;
-
-    extern "C" {
-        fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
-        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
-        fn dlerror() -> *mut c_char;
-    }
-
-    const RTLD_NOW: c_int = 2;
-    const RTLD_LOCAL: c_int = 0;
 
     pub type LanguagesFn = unsafe extern "C" fn() -> *const c_char;
 
-    fn last_error() -> String {
-        unsafe {
-            let ptr = dlerror();
-            if ptr.is_null() {
-                "unknown error".to_string()
-            } else {
-                std::ffi::CStr::from_ptr(ptr).to_string_lossy().into_owned()
+    #[cfg(unix)]
+    mod sys {
+        use std::ffi::{c_char, c_int, c_void, CStr};
+
+        extern "C" {
+            fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
+            fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+            fn dlerror() -> *mut c_char;
+        }
+
+        const RTLD_NOW: c_int = 2;
+        const RTLD_LOCAL: c_int = 0;
+
+        fn last_error() -> String {
+            unsafe {
+                let ptr = dlerror();
+                if ptr.is_null() {
+                    "unknown error".to_string()
+                } else {
+                    CStr::from_ptr(ptr).to_string_lossy().into_owned()
+                }
             }
+        }
+
+        pub fn open(name: &CStr) -> Result<*mut c_void, String> {
+            let handle = unsafe { dlopen(name.as_ptr(), RTLD_NOW | RTLD_LOCAL) };
+            if handle.is_null() { Err(last_error()) } else { Ok(handle) }
+        }
+
+        pub fn symbol(handle: *mut c_void, symbol: &CStr) -> Result<*mut c_void, String> {
+            let _ = unsafe { dlerror() }; // clear any stale error
+            let raw = unsafe { dlsym(handle, symbol.as_ptr()) };
+            if raw.is_null() { Err(last_error()) } else { Ok(raw) }
+        }
+    }
+
+    #[cfg(windows)]
+    mod sys {
+        use std::ffi::{c_char, c_void, CStr};
+
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn LoadLibraryA(name: *const c_char) -> *mut c_void;
+            fn GetProcAddress(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+            fn GetLastError() -> u32;
+        }
+
+        fn last_error() -> String {
+            format!("error code {}", unsafe { GetLastError() })
+        }
+
+        pub fn open(name: &CStr) -> Result<*mut c_void, String> {
+            let handle = unsafe { LoadLibraryA(name.as_ptr()) };
+            if handle.is_null() { Err(last_error()) } else { Ok(handle) }
+        }
+
+        pub fn symbol(handle: *mut c_void, symbol: &CStr) -> Result<*mut c_void, String> {
+            let raw = unsafe { GetProcAddress(handle, symbol.as_ptr()) };
+            if raw.is_null() { Err(last_error()) } else { Ok(raw) }
         }
     }
 
     pub fn languages_json(path: &Path) -> Result<String, String> {
         let name = CString::new(path.to_string_lossy().into_owned())
             .map_err(|_| "path contains NUL".to_string())?;
-        let handle = unsafe { dlopen(name.as_ptr(), RTLD_NOW | RTLD_LOCAL) };
-        if handle.is_null() {
-            return Err(last_error());
-        }
+        let handle = sys::open(&name)?;
         let symbol = CString::new("fastide_languages_json").expect("static name");
-        let _ = unsafe { dlerror() }; // clear any stale error
-        let raw = unsafe { dlsym(handle, symbol.as_ptr()) };
-        if raw.is_null() {
-            return Err(format!("missing fastide_languages_json(): {}", last_error()));
-        }
+        let raw = sys::symbol(handle, &symbol)
+            .map_err(|error| format!("missing fastide_languages_json(): {error}"))?;
         let func: LanguagesFn = unsafe { std::mem::transmute(raw) };
         let ptr = unsafe { func() };
         if ptr.is_null() {
@@ -336,15 +372,17 @@ fn load_dir(dir: &Path, errors: &mut Vec<String>) -> Vec<Value> {
 }
 
 
-/// Loads every `*.so` plugin in `dir`. Bad libraries are reported, not fatal.
+/// Loads every `*.so` (Linux) / `*.dll` (Windows) plugin in `dir`. Bad
+/// libraries are reported, not fatal.
 /// Accepts a JSON array of languages, one language object, or {"languages": [...]}.
 fn load_shared_dir(dir: &Path, errors: &mut Vec<String>) -> Vec<Value> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
+    let wanted = if cfg!(windows) { "dll" } else { "so" };
     let mut paths: Vec<PathBuf> = entries
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .filter(|path| path.extension().is_some_and(|ext| ext == "so"))
+        .filter(|path| path.extension().is_some_and(|ext| ext == wanted))
         .collect();
     paths.sort();
 

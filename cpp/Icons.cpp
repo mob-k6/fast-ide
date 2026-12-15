@@ -61,20 +61,22 @@ QIcon badgeIcon(const BadgeSpec &spec)
     if (const QIcon cached = cache.value(key); !cached.isNull())
         return cached;
 
+    // No setDevicePixelRatio: painter coordinates would be scaled by it and
+    // the 32px layout would overflow the pixmap (clipped badge text).
+    // A 32px pixmap serves both 16px (downscaled) and 16px@2x exactly.
     QPixmap pixmap(32, 32);
-    pixmap.setDevicePixelRatio(2.0);
     pixmap.fill(Qt::transparent);
     QPainter painter(&pixmap);
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setPen(Qt::NoPen);
     painter.setBrush(QColor(spec.color));
-    painter.drawRoundedRect(QRectF(3, 4, 26, 24), 6, 6);
+    painter.drawRoundedRect(QRectF(2, 3, 28, 26), 7, 7);
     QFont font(QStringLiteral("Sans Serif"));
-    font.setPixelSize(spec.label.size() <= 2 ? 15 : 12);
+    font.setPixelSize(spec.label.size() <= 2 ? 16 : 13);
     font.setBold(true);
     painter.setFont(font);
     painter.setPen(spec.darkText ? QColor(QStringLiteral("#1b1e24")) : QColor(Qt::white));
-    painter.drawText(QRectF(3, 4, 26, 24), Qt::AlignCenter, spec.label);
+    painter.drawText(QRectF(2, 3, 28, 26), Qt::AlignCenter, spec.label);
     painter.end();
 
     const QIcon icon(pixmap);
@@ -90,7 +92,6 @@ QIcon drawnFolder()
         return cached;
 
     QPixmap pixmap(32, 32);
-    pixmap.setDevicePixelRatio(2.0);
     pixmap.fill(Qt::transparent);
     QPainter painter(&pixmap);
     painter.setRenderHint(QPainter::Antialiasing);
@@ -220,6 +221,32 @@ const QList<TypeSpec> &typeSpecs()
         { { QStringLiteral("ttf"), QStringLiteral("otf"), QStringLiteral("woff"), QStringLiteral("woff2") },
           { QStringLiteral("font-x-generic") },
           badge("Aa", "#555555") },
+        { { QStringLiteral("xml"), QStringLiteral("xsl"), QStringLiteral("xsd") },
+          {},
+          badge("XML", "#E67E22") },
+        { { QStringLiteral("zig") }, {}, badge("Zig", "#F7A41D", true) },
+        { { QStringLiteral("vue") }, {}, badge("Vue", "#42B883") },
+        { { QStringLiteral("svelte") }, {}, badge("Sv", "#FF3E00") },
+        { { QStringLiteral("dart") }, {}, badge("Da", "#0175C2") },
+        { { QStringLiteral("scala"), QStringLiteral("sc") }, {}, badge("Sc", "#880E4F") },
+        { { QStringLiteral("hs"), QStringLiteral("lhs") }, {}, badge("HS", "#5E5086") },
+        { { QStringLiteral("r") }, {}, badge("R", "#276DC3") },
+        { { QStringLiteral("jl") }, {}, badge("Jl", "#9558B0") },
+        { { QStringLiteral("ex"), QStringLiteral("exs") }, {}, badge("Ex", "#6E4A7E") },
+        { { QStringLiteral("erl") }, {}, badge("Erl", "#A90533") },
+        { { QStringLiteral("clj"), QStringLiteral("cljs") }, {}, badge("Clj", "#5881D8") },
+        { { QStringLiteral("groovy") }, {}, badge("Gr", "#4298B9") },
+        { { QStringLiteral("sol") }, {}, badge("Sol", "#363636") },
+        { { QStringLiteral("nim") }, {}, badge("Nim", "#FFC200", true) },
+        { { QStringLiteral("cr") }, {}, badge("Cr", "#222222") },
+        { { QStringLiteral("d") }, {}, badge("D", "#B03931") },
+        { { QStringLiteral("f90"), QStringLiteral("f95"), QStringLiteral("f03") },
+          {},
+          badge("F90", "#734F96") },
+        { { QStringLiteral("asm"), QStringLiteral("s") }, {}, badge("Asm", "#6E7B8B") },
+        { { QStringLiteral("pl"), QStringLiteral("pm") }, {}, badge("Pl", "#39448E") },
+        { { QStringLiteral("ps1"), QStringLiteral("psm1") }, {}, badge("PS", "#5391FE") },
+        { { QStringLiteral("m") }, {}, badge("Obj", "#3A7CA5") },
     };
     return specs;
 }
@@ -268,31 +295,22 @@ QIcon fileType(const QString &path)
     if (info.isDir())
         return folder();
 
+    // Badges first, themed icons second: most desktop themes map e.g.
+    // text-x-csrc / text-x-generic to a plain page icon, so asking the theme
+    // first is exactly how every file ended up with a general icon. The
+    // badge (Py, C++, TS, Zig…) is the language icon users actually want.
     BadgeSpec special;
     QStringList specialThemes;
-    if (specialName(info.fileName(), special, specialThemes)) {
-        for (const QString &name : specialThemes) {
-            if (const QIcon themed = QIcon::fromTheme(name); !themed.isNull())
-                return themed;
-        }
+    if (specialName(info.fileName(), special, specialThemes))
         return badgeIcon(special);
-    }
 
     const QString suffix = info.suffix().toLower();
     for (const TypeSpec &spec : typeSpecs()) {
-        if (!spec.suffixes.contains(suffix))
-            continue;
-        for (const QString &name : spec.themeNames) {
-            if (const QIcon themed = QIcon::fromTheme(name); !themed.isNull())
-                return themed;
-        }
-        return badgeIcon(spec.badge);
+        if (spec.suffixes.contains(suffix))
+            return badgeIcon(spec.badge);
     }
 
-    // Unknown type: keep the themed generic icon if there is one, else a
-    // badge built from the extension so the type is still recognisable.
-    if (const QIcon themed = QIcon::fromTheme(QStringLiteral("text-x-generic")); !themed.isNull())
-        return themed;
+    // Unknown type: badge built from the extension, not the generic page.
     const QString label = suffix.isEmpty() ? QStringLiteral("FILE")
                                            : suffix.left(3).toUpper();
     return badgeIcon({ label, "#6E7B8B", false });

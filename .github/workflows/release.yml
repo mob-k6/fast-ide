@@ -15,15 +15,33 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ ubuntu-24.04, windows-latest ]
+        include:
+          # Linux
+          - os: ubuntu-24.04
+            arch: x86_64
+            linuxdeploy_arch: x86_64
+            kind: linux
+          - os: ubuntu-24.04-arm64
+            arch: aarch64
+            linuxdeploy_arch: aarch64
+            kind: linux
+          # Windows
+          - os: windows-latest
+            arch: x86_64
+            qt_arch: win64_msvc2019_64
+            kind: windows
+          - os: windows-2022-arm64
+            arch: aarch64
+            qt_arch: win64_msvc2019_arm64
+            kind: windows
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # ---------------- Linux ----------------
+      # ---------------- Linux dependencies ----------------
       - name: Install Linux dependencies
-        if: runner.os == 'Linux'
+        if: matrix.kind == 'linux'
         run: |
           sudo apt-get update -y
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
@@ -33,25 +51,25 @@ jobs:
             fuse libgl1-mesa-glx libxkbcommon-x11-0
 
       - name: Download linuxdeploy (Linux)
-        if: runner.os == 'Linux'
+        if: matrix.kind == 'linux'
         run: |
           mkdir -p tools
           curl -Lo tools/linuxdeploy \
-            https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+            "https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-${{ matrix.linuxdeploy_arch }}.AppImage"
           curl -Lo tools/linuxdeploy-plugin-qt \
-            https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
+            "https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-${{ matrix.linuxdeploy_arch }}.AppImage"
           chmod +x tools/linuxdeploy tools/linuxdeploy-plugin-qt
 
-      # ---------------- Windows ----------------
+      # ---------------- Windows dependencies ----------------
       - name: Install Qt6 for Windows (MSVC)
-        if: runner.os == 'Windows'
+        if: matrix.kind == 'windows'
         shell: pwsh
         run: |
           pip install aqtinstall
-          aqt install-qt desktop win64_msvc2019_64 6.8.0 `
+          aqt install-qt desktop ${{ matrix.qt_arch }} 6.7.2 `
             --output "$env:RUNNER_TEMP/qt" `
             --modules Qt6Base Qt6Tools Qt6Svg Qt6NetworkAuth Qt6ImageFormats
-          Write-Host "QT_PREFIX=$env:RUNNER_TEMP/qt/6.8.0/win64_msvc2019_64" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "QT_PREFIX=$env:RUNNER_TEMP/qt/6.7.2/${{ matrix.qt_arch }}" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       # ---------------- Rust ----------------
       - name: Install Rust
@@ -67,9 +85,9 @@ jobs:
             ~/.cargo/git
             target
             rust/target
-          key: ${{ runner.os }}-cargo-rel-${{ hashFiles('rust/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-rel-${{ matrix.arch }}-${{ hashFiles('rust/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-rel-
+            ${{ runner.os }}-cargo-rel-${{ matrix.arch }}-
 
       # ---------------- Build ----------------
       - name: Configure (CMake)
@@ -83,15 +101,15 @@ jobs:
         shell: pwsh
         run: cmake --build build --config Release -j $env:NUMBER_OF_PROCESSORS
 
-      # ---------------- Package ----------------
+      # ---------------- Package Linux (AppImage) ----------------
       - name: Prepare AppDir (Linux)
-        if: runner.os == 'Linux'
+        if: matrix.kind == 'linux'
         run: |
           rm -rf appdir && mkdir -p appdir/usr/bin appdir/usr/lib \
             appdir/usr/share/applications appdir/usr/share/icons/hicolor/scalable/apps
 
       - name: Bundle into AppDir (Linux)
-        if: runner.os == 'Linux'
+        if: matrix.kind == 'linux'
         env:
           PATH: ${{ github.workspace }}/tools:$PATH
           APPDIR: ${{ github.workspace }}/appdir
@@ -103,13 +121,12 @@ jobs:
             --plugin qt
 
       - name: Generate AppImage (Linux)
-        if: runner.os == 'Linux'
-        id: pkg-linux
+        if: matrix.kind == 'linux'
         env:
           PATH: ${{ github.workspace }}/tools:$PATH
           APPDIR: ${{ github.workspace }}/appdir
         run: |
-          OUTPUT="${{ github.workspace }}/${{ env.APP_NAME }}-${{ env.APP_VERSION }}-x86_64.AppImage"
+          OUTPUT="${{ github.workspace }}/${{ env.APP_NAME }}-${{ env.APP_VERSION }}-${{ matrix.arch }}.AppImage"
           linuxdeploy --appimage-extract-and-run --appdir "$APPDIR" \
             --desktop-file assets/fast-ide.desktop \
             --icon-file assets/fast-ide.svg \
@@ -117,28 +134,27 @@ jobs:
             --plugin qt \
             --output appimage \
             --appimage "$OUTPUT"
-          echo "path=$OUTPUT" >> "$GITHUB_OUTPUT"
+          echo "APPIMAGE_PATH=$OUTPUT" >> "$GITHUB_ENV"
 
+      # ---------------- Package Windows (zip) ----------------
       - name: Package Windows zip
-        if: runner.os == 'Windows'
+        if: matrix.kind == 'windows'
         shell: pwsh
         run: |
           Compress-Archive -Path "build/Release/${{ env.APP_NAME }}.exe" `
-            -DestinationPath "${{ env.APP_NAME }}-${{ env.APP_VERSION }}-win64.zip"
-        id: pkg-win
+            -DestinationPath "${{ env.APP_NAME }}-${{ env.APP_VERSION }}-${{ matrix.arch }}-win.zip"
+          echo "ZIP_PATH=${{ github.workspace }}/${{ env.APP_NAME }}-${{ env.APP_VERSION }}-${{ matrix.arch }}-win.zip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       # ---------------- Publish to release ----------------
-      - name: Upload Windows asset to release
-        if: runner.os == 'Windows'
+      - name: Upload asset to release
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          gh release upload "${{ github.event.release.tag_name }}" "${{ env.APP_NAME }}-${{ env.APP_VERSION }}-win64.zip" --clobber
-      - name: Upload Linux asset to release
-        if: runner.os == 'Linux'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: pwsh
-        run: |
-          gh release upload "${{ github.event.release.tag_name }}" "${{ env.APP_NAME }}-${{ env.APP_VERSION }}-x86_64.AppImage" --clobber
+          $tag = "${{ github.event.release.tag_name }}"
+          if ($env:APPIMAGE_PATH) {
+            gh release upload "$tag" $env:APPIMAGE_PATH --clobber
+          }
+          if ($env:ZIP_PATH) {
+            gh release upload "$tag" $env:ZIP_PATH --clobber
+          }

@@ -14,10 +14,20 @@ env:
 
 jobs:
   # ------------------------------------------------------------------
-  # Linux — build + AppImage
+  # Linux — x86_64 and aarch64 AppImage
   # ------------------------------------------------------------------
   linux:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arch: x86_64
+            linuxdeploy_arch: x86_64
+          - os: ubuntu-24.04-arm64
+            arch: aarch64
+            linuxdeploy_arch: aarch64
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -45,9 +55,9 @@ jobs:
             ~/.cargo/git
             target
             rust/target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('rust/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-linux-${{ matrix.arch }}-${{ hashFiles('rust/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-
+            ${{ runner.os }}-cargo-linux-${{ matrix.arch }}-
 
       - name: Configure (CMake)
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -71,9 +81,9 @@ jobs:
         run: |
           mkdir -p tools
           curl -Lo tools/linuxdeploy \
-            https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+            "https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-${{ matrix.linuxdeploy_arch }}.AppImage"
           curl -Lo tools/linuxdeploy-plugin-qt \
-            https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
+            "https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-${{ matrix.linuxdeploy_arch }}.AppImage"
           chmod +x tools/linuxdeploy tools/linuxdeploy-plugin-qt
 
       - name: Bundle into AppDir
@@ -81,6 +91,7 @@ jobs:
         env:
           PATH: ${{ github.workspace }}/tools:$PATH
           APPDIR: ${{ github.workspace }}/appdir
+          ARCH: ${{ matrix.arch }}
         run: |
           linuxdeploy --appimage-extract-and-run --appdir "$APPDIR" \
             --desktop-file assets/fast-ide.desktop \
@@ -93,8 +104,9 @@ jobs:
         env:
           PATH: ${{ github.workspace }}/tools:$PATH
           APPDIR: ${{ github.workspace }}/appdir
+          ARCH: ${{ matrix.arch }}
         run: |
-          OUTPUT="${{ github.workspace }}/${{ env.APP_NAME }}-${{ env.APP_VERSION }}-x86_64.AppImage"
+          OUTPUT="${{ github.workspace }}/${{ env.APP_NAME }}-${{ env.APP_VERSION }}-${{ matrix.arch }}.AppImage"
           linuxdeploy --appimage-extract-and-run --appdir "$APPDIR" \
             --desktop-file assets/fast-ide.desktop \
             --icon-file assets/fast-ide.svg \
@@ -107,15 +119,25 @@ jobs:
       - name: Upload AppImage artifact
         uses: actions/upload-artifact@v4
         with:
-          name: fast-ide-linux-appimage
+          name: fast-ide-linux-${{ matrix.arch }}-appimage
           path: ${{ steps.appimage.outputs.path }}
           retention-days: 7
 
   # ------------------------------------------------------------------
-  # Windows — build .exe + zip
+  # Windows — x86_64 and arm64 .exe + zip
   # ------------------------------------------------------------------
   windows:
-    runs-on: windows-latest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            arch: x86_64
+            qt_arch: win64_msvc2019_64
+          - os: windows-2022-arm64
+            arch: aarch64
+            qt_arch: win64_msvc2019_arm64
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -129,11 +151,11 @@ jobs:
         shell: pwsh
         run: |
           pip install aqtinstall
-          aqt install-qt desktop win64_msvc2019_64 6.8.0 `
+          aqt install-qt desktop ${{ matrix.qt_arch }} 6.7.2 `
             --output "$env:RUNNER_TEMP/qt" `
             --modules Qt6Base Qt6Tools Qt6Svg Qt6NetworkAuth Qt6ImageFormats
-          # aqt lays out as <output>/<version>/<kit> e.g. .../6.8.0/win64_msvc2019_64
-          Write-Host "QT_PREFIX=$env:RUNNER_TEMP/qt/6.8.0/win64_msvc2019_64" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          # aqt lays out as <output>/<version>/<arch> e.g. .../6.7.2/win64_msvc2019_64
+          Write-Host "QT_PREFIX=$env:RUNNER_TEMP/qt/6.7.2/${{ matrix.qt_arch }}" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Cache Rust & build output
         uses: actions/cache@v4
@@ -143,9 +165,9 @@ jobs:
             ~/.cargo/git
             target
             rust/target
-          key: ${{ runner.os }}-cargo-win-${{ hashFiles('rust/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-win-${{ matrix.arch }}-${{ hashFiles('rust/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-win-
+            ${{ runner.os }}-cargo-win-${{ matrix.arch }}-
 
       - name: Configure (CMake)
         shell: pwsh
@@ -162,11 +184,11 @@ jobs:
         shell: pwsh
         run: |
           Compress-Archive -Path "build/Release/${{ env.APP_NAME }}.exe" `
-            -DestinationPath "${{ env.APP_NAME }}-${{ env.APP_VERSION }}-win64.zip"
+            -DestinationPath "${{ env.APP_NAME }}-${{ env.APP_VERSION }}-${{ matrix.arch }}-win.zip"
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
         with:
-          name: fast-ide-windows
-          path: ${{ env.APP_NAME }}-${{ env.APP_VERSION }}-win64.zip
+          name: fast-ide-windows-${{ matrix.arch }}
+          path: ${{ env.APP_NAME }}-${{ env.APP_VERSION }}-${{ matrix.arch }}-win.zip
           retention-days: 7

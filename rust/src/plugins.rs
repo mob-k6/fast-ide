@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -18,8 +19,25 @@ pub mod qobject {
 
         /// Language table as JSON: {"languages": [...], "directories": [...],
         /// "errors": [...]}. Built-ins first; a plugin with the same id wins.
+        /// Project-local plugins are NOT loaded here (untrusted until the
+        /// user approves them); use languages_gated for the gated variant.
         #[qinvokable]
         fn languages(&self, project_root: &QString) -> QString;
+
+        /// Like languages(), but project-local plugin files whose bare file
+        /// names appear in `allowed` (a JSON array of strings) may load.
+        /// The caller (UI) owns the trust decision and hash pinning.
+        #[qinvokable]
+        fn languages_gated(
+            &self,
+            project_root: &QString,
+            allowed: &QString,
+        ) -> QString;
+
+        /// Designer palettes as JSON: {"palettes": [...], "errors": [...]}.
+        /// `allowed` gates project-local palette/native files like above.
+        #[qinvokable]
+        fn palettes(&self, project_root: &QString, allowed: &QString) -> QString;
 
         /// Fill {file} {dir} {base} {name} {ext} {project} {interpreter}
         /// placeholders in a build or run command.
@@ -194,6 +212,21 @@ fn plugin_dirs(project_root: &str) -> Vec<PathBuf> {
     dirs
 }
 
+/// The last dir in `dirs` is the project dir (when a root is set); it is
+/// the only gated one. The user dir is the user's own doing and loads freely.
+fn project_gate<'a>(
+    root: &str,
+    dirs: &[PathBuf],
+    index: usize,
+    allowed: &'a HashSet<String>,
+) -> Option<&'a HashSet<String>> {
+    if !root.is_empty() && index == dirs.len() - 1 {
+        Some(allowed)
+    } else {
+        None
+    }
+}
+
 fn string_list(value: Option<&Value>) -> Vec<String> {
     value
         .and_then(Value::as_array)
@@ -281,30 +314,74 @@ mod shared_lib {
         }
     }
 
-    pub fn languages_json(path: &Path) -> Result<String, String> {
+    fn call_export(path: &Path, export: &str) -> Result<String, String> {
         let name = CString::new(path.to_string_lossy().into_owned())
             .map_err(|_| "path contains NUL".to_string())?;
         let handle = sys::open(&name)?;
-        let symbol = CString::new("fastide_languages_json").expect("static name");
+        let symbol = CString::new(export).expect("static name");
         let raw = sys::symbol(handle, &symbol)
-            .map_err(|error| format!("missing fastide_languages_json(): {error}"))?;
+            .map_err(|error| format!("missing {export}(): {error}"))?;
         let func: LanguagesFn = unsafe { std::mem::transmute(raw) };
         let ptr = unsafe { func() };
         if ptr.is_null() {
-            return Err("fastide_languages_json() returned null".to_string());
+            return Err(format!("{export}() returned null"));
         }
-        Ok(unsafe { std::ffi::CStr::from_ptr(ptr) }.to_string_lossy().into_owned())
+        // Copy out immediately: the plugin may free/reuse its buffer after
+        // returning (v2 ownership rule; v1 static strings work too).
+        let text = unsafe { std::ffi::CStr::from_ptr(ptr) }
+            .to_string_lossy()
+            .into_owned();
+        if text.len() > 1_048_576 {
+            return Err(format!("{export}() returned over 1 MiB of JSON"));
+        }
+        Ok(text)
+    }
+
+    /// API v2: optional `fastide_plugin_info()` -> JSON object with
+    /// apiVersion/languages/paletteItems. Missing symbol = v1 plugin.
+    pub fn plugin_info(path: &Path) -> Result<serde_json::Value, String> {
+        let text = call_export(path, "fastide_plugin_info")?;
+        let value: serde_json::Value =
+            serde_json::from_str(&text).map_err(|error| format!("bad info JSON: {error}"))?;
+        let version = value.get("apiVersion").and_then(serde_json::Value::as_u64).unwrap_or(1);
+        if version > 2 {
+            return Err(format!(
+                "plugin apiVersion {version} is newer than this host supports (2)"
+            ));
+        }
+        Ok(value)
+    }
+
+    pub fn languages_json(path: &Path) -> Result<String, String> {
+        if let Ok(info) = plugin_info(path) {
+            if let Some(languages) = info.get("languages") {
+                return Ok(languages.to_string());
+            }
+        }
+        call_export(path, "fastide_languages_json")
     }
 }
 
 /// Reads every `*.json` manifest in `dir`. Bad files are reported, not fatal.
-fn load_dir(dir: &Path, errors: &mut Vec<String>) -> Vec<Value> {
+/// `allowed` (project dirs only) restricts which bare file names may load;
+/// `*.palette.json` files are palette manifests, not languages, and are
+/// always skipped here.
+fn load_dir(
+    dir: &Path,
+    errors: &mut Vec<String>,
+    allowed: Option<&HashSet<String>>,
+) -> Vec<Value> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
     let mut paths: Vec<PathBuf> = entries
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))
         .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .filter(|path| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            !name.ends_with(".palette.json")
+                && allowed.is_none_or(|set| set.contains(name.as_ref()))
+        })
         .collect();
     paths.sort();
 
@@ -372,19 +449,44 @@ fn load_dir(dir: &Path, errors: &mut Vec<String>) -> Vec<Value> {
 }
 
 
-/// Loads every `*.so` (Linux) / `*.dll` (Windows) plugin in `dir`. Bad
-/// libraries are reported, not fatal.
-/// Accepts a JSON array of languages, one language object, or {"languages": [...]}.
-fn load_shared_dir(dir: &Path, errors: &mut Vec<String>) -> Vec<Value> {
+/// Native plugin files in `dir` for this OS (.so/.dll/.dylib).
+fn native_paths(dir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
-    let wanted = if cfg!(windows) { "dll" } else { "so" };
+    let wanted = if cfg!(windows) {
+        "dll"
+    } else if cfg!(target_os = "macos") {
+        "dylib"
+    } else {
+        "so"
+    };
     let mut paths: Vec<PathBuf> = entries
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))
         .filter(|path| path.extension().is_some_and(|ext| ext == wanted))
         .collect();
     paths.sort();
+    paths
+}
+
+fn allowed_here(path: &Path, allowed: Option<&HashSet<String>>) -> bool {
+    allowed.is_none_or(|set| {
+        set.contains(path.file_name().unwrap_or_default().to_string_lossy().as_ref())
+    })
+}
+
+/// Loads every native plugin in `dir` (gated by `allowed` for project dirs).
+/// Bad libraries are reported, not fatal.
+/// Accepts a JSON array of languages, one language object, or {"languages": [...]}.
+fn load_shared_dir(
+    dir: &Path,
+    errors: &mut Vec<String>,
+    allowed: Option<&HashSet<String>>,
+) -> Vec<Value> {
+    let paths: Vec<PathBuf> = native_paths(dir)
+        .into_iter()
+        .filter(|path| allowed_here(path, allowed))
+        .collect();
 
     let mut languages = Vec::new();
     for path in paths {
@@ -551,6 +653,186 @@ fn user_theme_dir() -> PathBuf {
     config_base().join("fast-ide").join("themes")
 }
 
+/// Validate/sanitize palette items from an untrusted manifest. Templates
+/// are inert text the host inserts into the editor; nothing here executes.
+fn sanitize_palette_items(items: &[Value]) -> Vec<Value> {
+    let mut out = Vec::new();
+    for item in items {
+        let text = |key: &str| {
+            item.get(key)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_string()
+        };
+        let id = text("id");
+        let label = text("label");
+        let template = text("template");
+        if id.is_empty() || label.is_empty() || template.is_empty() || template.len() > 8000 {
+            continue;
+        }
+        let icon: String = text("icon")
+            .chars()
+            .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-')
+            .take(32)
+            .collect();
+        let mut category = text("category");
+        if category.is_empty() {
+            category = "General".to_string();
+        }
+        let fields: Vec<Value> = item
+            .get("fields")
+            .and_then(Value::as_array)
+            .map(|fields| {
+                fields
+                    .iter()
+                    .filter_map(|field| {
+                        let name = field
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string();
+                        if name.is_empty()
+                            || !name
+                                .chars()
+                                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                        {
+                            return None;
+                        }
+                        let kind = field
+                            .get("kind")
+                            .and_then(Value::as_str)
+                            .unwrap_or("text");
+                        let kind = match kind {
+                            "url" | "number" | "file" => kind,
+                            _ => "text",
+                        };
+                        Some(json!({
+                            "name": name,
+                            "kind": kind,
+                            "prompt": field.get("prompt").and_then(Value::as_str).unwrap_or(&name),
+                            "default": field.get("default").and_then(Value::as_str).unwrap_or(""),
+                        }))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.push(json!({
+            "id": id,
+            "label": label,
+            "icon": icon,
+            "category": category,
+            "template": template,
+            "wrapSelection": item.get("wrapSelection").and_then(Value::as_bool).unwrap_or(false),
+            "fields": fields,
+        }));
+    }
+    out
+}
+
+fn palette_from_value(id: &str, palette: &Value, file: &str) -> Option<Value> {
+    let languages = string_list(palette.get("languages"));
+    let items = sanitize_palette_items(palette.get("items").and_then(Value::as_array)?);
+    if items.is_empty() {
+        return None;
+    }
+    Some(json!({
+        "id": id,
+        "languages": languages,
+        "items": items,
+        "file": file,
+    }))
+}
+
+/// Loads `*.palette.json` designer manifests in `dir` (gated for project dirs).
+fn load_palettes(
+    dir: &Path,
+    errors: &mut Vec<String>,
+    allowed: Option<&HashSet<String>>,
+) -> Vec<Value> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| {
+            path.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .ends_with(".palette.json")
+                && allowed_here(path, allowed)
+        })
+        .collect();
+    paths.sort();
+
+    let mut palettes = Vec::new();
+    for path in paths {
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        if fs::metadata(&path).map(|m| m.len()).unwrap_or(0) > 262_144 {
+            errors.push(format!("{name}: palette manifest over 256 KiB, skipped"));
+            continue;
+        }
+        let parsed = fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+        let Some(document) = parsed else {
+            errors.push(format!("{name}: invalid palette JSON"));
+            continue;
+        };
+        let palette = document.get("palette").unwrap_or(&document);
+        let stem = name.trim_end_matches(".palette.json");
+        let id = document
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or(stem);
+        match palette_from_value(id, palette, &path.to_string_lossy()) {
+            Some(value) => palettes.push(value),
+            None => errors.push(format!("{name}: no valid palette items")),
+        }
+    }
+    palettes
+}
+
+/// Native plugins may contribute palettes via info JSON (paletteItems +
+/// paletteLanguages, or a nested "palette" object).
+fn load_shared_palettes(
+    dir: &Path,
+    errors: &mut Vec<String>,
+    allowed: Option<&HashSet<String>>,
+) -> Vec<Value> {
+    let mut palettes = Vec::new();
+    for path in native_paths(dir)
+        .into_iter()
+        .filter(|path| allowed_here(path, allowed))
+    {
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let Ok(info) = shared_lib::plugin_info(&path) else {
+            continue;
+        };
+        let mut languages = string_list(info.get("paletteLanguages"));
+        if languages.is_empty() {
+            if let Some(items) = info.get("languages").and_then(Value::as_array) {
+                languages = items
+                    .iter()
+                    .filter_map(|item| item.get("id").and_then(Value::as_str).map(str::to_string))
+                    .collect();
+            }
+        }
+        let fallback = json!({
+            "languages": languages,
+            "items": info.get("paletteItems").cloned().unwrap_or(Value::Null),
+        });
+        let palette = info.get("palette").unwrap_or(&fallback);
+        let id = info.get("id").and_then(Value::as_str).unwrap_or("native");
+        match palette_from_value(id, palette, &path.to_string_lossy()) {
+            Some(value) => palettes.push(value),
+            None => errors.push(format!("{name}: no valid palette items in plugin info")),
+        }
+    }
+    palettes
+}
+
 fn theme_dirs(project_root: &str) -> Vec<PathBuf> {
     let mut dirs = vec![user_theme_dir()];
     if !project_root.is_empty() {
@@ -635,18 +917,51 @@ fn load_theme_dir(dir: &Path, defaults: &[Value], errors: &mut Vec<String>) -> V
 
 impl qobject::PluginHost {
     pub fn languages(&self, project_root: &QString) -> QString {
+        // Secure default: no project-local plugins load without the UI's
+        // explicit trust decision (see languages_gated).
+        self.languages_with(&project_root.to_string(), &HashSet::new())
+    }
+
+    pub fn languages_gated(
+        &self,
+        project_root: &QString,
+        allowed: &QString,
+    ) -> QString {
+        let allowed: HashSet<String> = serde_json::from_str(&allowed.to_string())
+            .unwrap_or_default();
+        self.languages_with(&project_root.to_string(), &allowed)
+    }
+
+    pub fn palettes(&self, project_root: &QString, allowed: &QString) -> QString {
         let root = project_root.to_string();
+        let allowed: HashSet<String> = serde_json::from_str(&allowed.to_string())
+            .unwrap_or_default();
+        let mut errors = Vec::new();
+        let dirs = plugin_dirs(&root);
+        let mut palettes = Vec::new();
+        for (index, dir) in dirs.iter().enumerate() {
+            let gate = project_gate(&root, &dirs, index, &allowed);
+            palettes.extend(load_palettes(dir, &mut errors, gate));
+            palettes.extend(load_shared_palettes(dir, &mut errors, gate));
+        }
+        let document = json!({"palettes": palettes, "errors": errors});
+        QString::from(document.to_string().as_str())
+    }
+
+    fn languages_with(&self, root: &str, allowed_project: &HashSet<String>) -> QString {
         let mut errors = Vec::new();
         let mut languages = builtin_languages();
-        let dirs = plugin_dirs(&root);
+        let dirs = plugin_dirs(root);
 
         let mut plugins: Vec<Value> = Vec::new();
-        for dir in &dirs {
-            plugins.extend(load_dir(dir, &mut errors));
+        for (index, dir) in dirs.iter().enumerate() {
+            let gate = project_gate(root, &dirs, index, allowed_project);
+            plugins.extend(load_dir(dir, &mut errors, gate));
         }
         // Shared libraries load last so a .so wins over a manifest with the same id.
-        for dir in &dirs {
-            plugins.extend(load_shared_dir(dir, &mut errors));
+        for (index, dir) in dirs.iter().enumerate() {
+            let gate = project_gate(root, &dirs, index, allowed_project);
+            plugins.extend(load_shared_dir(dir, &mut errors, gate));
         }
         for plugin in plugins {
             let id = plugin.get("id").and_then(Value::as_str).unwrap_or_default().to_string();

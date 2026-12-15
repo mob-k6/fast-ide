@@ -9,6 +9,7 @@
 #include <QFontComboBox>
 #include <QFormLayout>
 #include <QGridLayout>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QGroupBox>
 #include <QLabel>
@@ -20,6 +21,7 @@
 #include <QScrollArea>
 #include <QSet>
 #include <QSpinBox>
+#include <QSysInfo>
 #include <QTabWidget>
 #include <QVBoxLayout>
 
@@ -683,7 +685,10 @@ QString safeFileName(const QString &name, const QString &kind)
         cleaned.remove(0, 1);
     while (cleaned.endsWith(QLatin1Char('-')))
         cleaned.chop(1);
-    return cleaned + (kind == QLatin1String("so") ? QStringLiteral(".so") : QStringLiteral(".json"));
+    if (kind == QLatin1String("so") || kind == QLatin1String("dll")
+        || kind == QLatin1String("dylib"))
+        return cleaned + QLatin1Char('.') + kind;
+    return cleaned + QStringLiteral(".json");
 }
 
 QJsonObject manifestEntry(const QString &name, const QString &description, const QString &json)
@@ -745,8 +750,74 @@ QJsonArray builtinMarketplaceEntries()
     return entries;
 }
 
+QString hostOsKey()
+{
+    const QString kernel = QSysInfo::kernelType().toLower();
+    if (kernel == QLatin1String("winnt"))
+        return QStringLiteral("windows");
+    if (kernel == QLatin1String("darwin"))
+        return QStringLiteral("macos");
+    return QStringLiteral("linux");
+}
+
+QString hostArchKey()
+{
+    const QString arch = QSysInfo::currentCpuArchitecture().toLower();
+    if (arch == QLatin1String("arm64"))
+        return QStringLiteral("aarch64");
+    if (arch == QLatin1String("amd64"))
+        return QStringLiteral("x86_64");
+    return arch;
+}
+
+bool archKeyMatches(const QString &a, const QString &b)
+{
+    auto normalize = [](QString value) {
+        value = value.toLower();
+        if (value == QLatin1String("arm64"))
+            value = QStringLiteral("aarch64");
+        if (value == QLatin1String("amd64"))
+            value = QStringLiteral("x86_64");
+        return value;
+    };
+    return normalize(a) == normalize(b);
+}
+
+// Marketplace v2: an entry may carry per-platform "artifacts". Returns the
+// artifact for this host, the entry itself when it has none (v1 shape), or
+// an empty object when artifacts exist but none matches this platform.
+QJsonObject artifactForHost(const QJsonObject &entry)
+{
+    const QJsonArray artifacts = entry.value(QStringLiteral("artifacts")).toArray();
+    if (artifacts.isEmpty())
+        return entry;
+    for (const QJsonValue &value : artifacts) {
+        const QJsonObject artifact = value.toObject();
+        const QString os = artifact.value(QStringLiteral("os")).toString().toLower();
+        const QString arch = artifact.value(QStringLiteral("arch")).toString();
+        const bool osOk = os.isEmpty() || os == QLatin1String("any") || os == hostOsKey();
+        const bool archOk = arch.isEmpty() || archKeyMatches(arch, hostArchKey());
+        if (osOk && archOk)
+            return artifact;
+    }
+    return {};
+}
+
+bool isNativeFileName(const QString &name)
+{
+    return name.endsWith(QStringLiteral(".so"), Qt::CaseInsensitive)
+        || name.endsWith(QStringLiteral(".dll"), Qt::CaseInsensitive)
+        || name.endsWith(QStringLiteral(".dylib"), Qt::CaseInsensitive);
+}
+
 QString entryFileName(const QJsonObject &entry)
 {
+    const QJsonObject artifact = artifactForHost(entry);
+    if (!artifact.isEmpty()) {
+        const QString file = artifact.value(QStringLiteral("file")).toString();
+        if (!file.isEmpty())
+            return file;
+    }
     const QString file = entry.value(QStringLiteral("file")).toString();
     if (!file.isEmpty())
         return file;
@@ -815,12 +886,19 @@ MarketplaceDialog::MarketplaceDialog(const QStringList &installedFiles, const QS
         const QString fileName = entryFileName(entry);
         if (m_installed.contains(fileName))
             return;
+        const QJsonObject artifact = artifactForHost(entry);
+        if (artifact.isEmpty())
+            return; // no build for this platform/architecture
+        const auto field = [&artifact, &entry](const QString &key) {
+            return artifact.contains(key) ? artifact.value(key).toString()
+                                          : entry.value(key).toString();
+        };
         emit installRequested(entry.value(QStringLiteral("name")).toString(),
-                              entry.value(QStringLiteral("kind")).toString(),
-                              entry.value(QStringLiteral("url")).toString(),
+                              field(QStringLiteral("kind")),
+                              field(QStringLiteral("url")),
                               fileName,
-                              entry.value(QStringLiteral("payload")).toString(),
-                              entry.value(QStringLiteral("sha256")).toString());
+                              field(QStringLiteral("payload")),
+                              field(QStringLiteral("sha256")));
     });
     connect(close, &QPushButton::clicked, this, &QDialog::reject);
 
@@ -903,9 +981,13 @@ void MarketplaceDialog::refreshSelection()
     }
 
     const QString fileName = entryFileName(entry);
-    const QString kind = entry.value(QStringLiteral("kind")).toString();
-    const bool native = kind == QLatin1String("so")
-                        || fileName.endsWith(QStringLiteral(".so"), Qt::CaseInsensitive);
+    const QJsonObject artifact = artifactForHost(entry);
+    const bool unsupported = entry.contains(QStringLiteral("artifacts")) && artifact.isEmpty();
+    const QString kind = artifact.value(QStringLiteral("kind")).toString().isEmpty()
+        ? entry.value(QStringLiteral("kind")).toString()
+        : artifact.value(QStringLiteral("kind")).toString();
+    const bool native = kind == QLatin1String("so") || kind == QLatin1String("dll")
+                        || kind == QLatin1String("dylib") || isNativeFileName(fileName);
 
     QStringList lines;
     const QString description = entry.value(QStringLiteral("description")).toString();
@@ -927,10 +1009,22 @@ void MarketplaceDialog::refreshSelection()
     }
     if (!fileName.isEmpty())
         lines.append(QStringLiteral("File: %1").arg(fileName));
-    const QString url = entry.value(QStringLiteral("url")).toString();
+    if (unsupported) {
+        lines.append(QStringLiteral("No build for this platform (%1/%2)")
+                         .arg(hostOsKey(), hostArchKey()));
+    } else if (entry.contains(QStringLiteral("artifacts"))) {
+        lines.append(QStringLiteral("Platform: %1/%2")
+                         .arg(artifact.value(QStringLiteral("os")).toString(hostOsKey()),
+                              artifact.value(QStringLiteral("arch")).toString(hostArchKey())));
+    }
+    const QString url = artifact.value(QStringLiteral("url")).toString().isEmpty()
+        ? entry.value(QStringLiteral("url")).toString()
+        : artifact.value(QStringLiteral("url")).toString();
     if (!url.isEmpty())
         lines.append(QStringLiteral("Download URL: %1").arg(url));
-    const QString sha256 = entry.value(QStringLiteral("sha256")).toString();
+    const QString sha256 = artifact.value(QStringLiteral("sha256")).toString().isEmpty()
+        ? entry.value(QStringLiteral("sha256")).toString()
+        : artifact.value(QStringLiteral("sha256")).toString();
     if (!sha256.isEmpty())
         lines.append(QStringLiteral("SHA-256: %1").arg(middleEllipsis(sha256)));
     const QJsonValue sizeValue = entry.value(QStringLiteral("size"));
@@ -948,8 +1042,9 @@ void MarketplaceDialog::refreshSelection()
     const bool installed = m_installed.contains(fileName);
     if (m_install) {
         m_install->setText(installed ? QStringLiteral("Installed")
-                                     : QStringLiteral("Install Selected"));
-        m_install->setEnabled(!installed);
+                                     : unsupported ? QStringLiteral("Unsupported platform")
+                                                   : QStringLiteral("Install Selected"));
+        m_install->setEnabled(!installed && !unsupported);
     }
 }
 
@@ -974,8 +1069,9 @@ void MarketplaceDialog::rebuildList()
     for (int index = 0; index < m_entries.size(); ++index) {
         const QJsonObject entry = m_entries.at(index).toObject();
         const QString kind = entry.value(QStringLiteral("kind")).toString();
-        const bool native = kind == QLatin1String("so")
-                            || entryFileName(entry).endsWith(QStringLiteral(".so"), Qt::CaseInsensitive);
+        const bool native = kind == QLatin1String("so") || kind == QLatin1String("dll")
+                            || kind == QLatin1String("dylib")
+                            || isNativeFileName(entryFileName(entry));
         if (kindFilter == 1 && !native)
             continue;
         if (kindFilter == 2 && native)

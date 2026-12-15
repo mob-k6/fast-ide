@@ -41,6 +41,18 @@ pub mod qobject {
 pub struct SettingsRust;
 
 fn config_path() -> PathBuf {
+    // Platform config dir: %APPDATA% on Windows (HOME is often unset there,
+    // which previously wrote settings.json into the working directory),
+    // ~/Library/Application Support on macOS, XDG on Linux.
+    #[cfg(windows)]
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        return PathBuf::from(appdata).join("fast-ide").join("settings.json");
+    }
+    #[cfg(target_os = "macos")]
+    if let Ok(home) = std::env::var("HOME") {
+        return PathBuf::from(home)
+            .join("Library/Application Support/fast-ide/settings.json");
+    }
     let base = std::env::var("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|_| std::env::var("HOME").map(|home| PathBuf::from(home).join(".config")))

@@ -107,6 +107,8 @@ fn uri_of(path: &str) -> String {
     let mut encoded = String::from("file://");
     for byte in path.bytes() {
         match byte {
+            // Windows separators become '/' in file URIs.
+            b'\\' => encoded.push('/'),
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' | b':' => {
                 encoded.push(byte as char)
             }

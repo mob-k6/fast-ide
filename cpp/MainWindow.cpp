@@ -367,6 +367,15 @@ QJsonObject MainWindow::settingsObject() const
     for (auto it = m_macros.constBegin(); it != m_macros.constEnd(); ++it)
         macros.insert(it.key(), QJsonArray::fromStringList(it.value()));
     object.insert(QStringLiteral("macros"), macros);
+
+    QJsonObject trustedProjects;
+    for (auto it = m_trustedProjectPlugins.constBegin(); it != m_trustedProjectPlugins.constEnd(); ++it) {
+        QJsonObject files;
+        for (auto file = it.value().constBegin(); file != it.value().constEnd(); ++file)
+            files.insert(file.key(), file.value());
+        trustedProjects.insert(it.key(), files);
+    }
+    object.insert(QStringLiteral("trustedProjectPlugins"), trustedProjects);
     return object;
 }
 
@@ -414,6 +423,17 @@ void MainWindow::loadSettings()
             steps.append(step.toString());
         if (!steps.isEmpty())
             m_macros.insert(it.key(), steps);
+    }
+
+    const QJsonObject trustedProjects =
+        object.value(QStringLiteral("trustedProjectPlugins")).toObject();
+    for (auto it = trustedProjects.constBegin(); it != trustedProjects.constEnd(); ++it) {
+        QHash<QString, QString> files;
+        const QJsonObject entries = it.value().toObject();
+        for (auto file = entries.constBegin(); file != entries.constEnd(); ++file)
+            files.insert(file.key(), file.value().toString());
+        if (!files.isEmpty())
+            m_trustedProjectPlugins.insert(it.key(), files);
     }
 }
 
@@ -3004,7 +3024,10 @@ void MainWindow::installMarketplaceEntry(const QString &name, const QString &kin
     QDir().mkpath(dir);
     const QString target = dir + QLatin1Char('/') + safeName;
 
-    if (safeName.endsWith(QStringLiteral(".so"))
+    const bool nativeFile = safeName.endsWith(QStringLiteral(".so"), Qt::CaseInsensitive)
+        || safeName.endsWith(QStringLiteral(".dll"), Qt::CaseInsensitive)
+        || safeName.endsWith(QStringLiteral(".dylib"), Qt::CaseInsensitive);
+    if (nativeFile
         && QMessageBox::warning(
                this, QStringLiteral("Install native plugin?"),
                QStringLiteral("\"%1\" is a native shared library. It will run inside Fast IDE "
@@ -3017,14 +3040,29 @@ void MainWindow::installMarketplaceEntry(const QString &name, const QString &kin
     }
 
     auto validPayload = [this, name, safeName](const QByteArray &data) {
-        if (safeName.endsWith(QStringLiteral(".so"))) {
-            if (data.size() < 4 || data.at(0) != '\x7f' || data.at(1) != 'E' || data.at(2) != 'L'
-                || data.at(3) != 'F') {
-                appendOutput(QStringLiteral("Refusing non-ELF .so for \"%1\"; nothing written.\n").arg(name),
-                             true);
-                return false;
-            }
-        } else if (!QJsonDocument::fromJson(data).isObject()) {
+        const auto bytes = [&data](int i) { return static_cast<unsigned char>(data.at(i)); };
+        bool nativeOk = true;
+        if (safeName.endsWith(QStringLiteral(".dll"), Qt::CaseInsensitive)) {
+            nativeOk = data.size() >= 2 && bytes(0) == 0x4d && bytes(1) == 0x5a; // MZ
+        } else if (safeName.endsWith(QStringLiteral(".dylib"), Qt::CaseInsensitive)) {
+            nativeOk = data.size() >= 4
+                && ((bytes(0) == 0xfe && bytes(1) == 0xed && bytes(2) == 0xfa)
+                    || (bytes(0) == 0xcf && bytes(1) == 0xfa && bytes(2) == 0xed)
+                    || (bytes(0) == 0xca && bytes(1) == 0xfe && bytes(2) == 0xba)
+                    || (bytes(0) == 0xbe && bytes(1) == 0xba && bytes(2) == 0xfe));
+        } else if (safeName.endsWith(QStringLiteral(".so"), Qt::CaseInsensitive)) {
+            nativeOk = data.size() >= 4 && bytes(0) == 0x7f && bytes(1) == 'E' && bytes(2) == 'L'
+                && bytes(3) == 'F';
+        }
+        if (!nativeOk) {
+            appendOutput(QStringLiteral("Refusing invalid native library for \"%1\"; nothing written.\n").arg(name),
+                         true);
+            return false;
+        }
+        if (!safeName.endsWith(QStringLiteral(".so"), Qt::CaseInsensitive)
+            && !safeName.endsWith(QStringLiteral(".dll"), Qt::CaseInsensitive)
+            && !safeName.endsWith(QStringLiteral(".dylib"), Qt::CaseInsensitive)
+            && !QJsonDocument::fromJson(data).isObject()) {
             appendOutput(QStringLiteral("Refusing invalid JSON for \"%1\"; nothing written.\n").arg(name),
                          true);
             return false;
@@ -3032,9 +3070,15 @@ void MainWindow::installMarketplaceEntry(const QString &name, const QString &kin
         return true;
     };
 
-    auto verify = [this, name, sha256](const QByteArray &data) {
-        if (sha256.isEmpty())
+    auto verify = [this, name, sha256, nativeFile](const QByteArray &data) {
+        if (sha256.isEmpty()) {
+            if (nativeFile) {
+                appendOutput(QStringLiteral("Refusing native plugin \"%1\" without a SHA-256 checksum.\n").arg(name),
+                             true);
+                return false;
+            }
             return true;
+        }
         const QString actual =
             QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex());
         if (actual.compare(sha256, Qt::CaseInsensitive) != 0) {
@@ -3145,10 +3189,86 @@ void MainWindow::runSmokeTest()
         runFile();
 }
 
+QStringList MainWindow::gateProjectPlugins()
+{
+    // Project-local plugins are untrusted by default: a cloned repo must not
+    // get native code executed (or a hijacked run command) just by opening
+    // it. Files are hash-pinned in settings once the user trusts them; any
+    // change to a trusted file asks again.
+    if (m_projectRoot.isEmpty())
+        return {};
+    const QDir dir(m_projectRoot + QStringLiteral("/.fast-ide/plugins"));
+    if (!dir.exists())
+        return {};
+    QHash<QString, QString> current;
+    const QStringList names = dir.entryList(
+        { QStringLiteral("*.json"), QStringLiteral("*.so"), QStringLiteral("*.dll"),
+          QStringLiteral("*.dylib") },
+        QDir::Files);
+    for (const QString &name : names) {
+        QFile file(dir.filePath(name));
+        if (file.open(QIODevice::ReadOnly))
+            current.insert(name, QString::fromLatin1(
+                                     QCryptographicHash::hash(file.readAll(), QCryptographicHash::Sha256)
+                                         .toHex()));
+    }
+    if (current.isEmpty())
+        return {};
+
+    const QHash<QString, QString> trusted = m_trustedProjectPlugins.value(m_projectRoot);
+    QStringList allowed;
+    QStringList untrusted;
+    for (auto it = current.constBegin(); it != current.constEnd(); ++it) {
+        if (trusted.value(it.key()) == it.value())
+            allowed.append(it.key());
+        else
+            untrusted.append(it.key());
+    }
+    if (untrusted.isEmpty())
+        return allowed;
+
+    QString signature = m_projectRoot;
+    for (auto it = current.constBegin(); it != current.constEnd(); ++it)
+        signature += QLatin1Char('|') + it.key() + QStringLiteral(":") + it.value();
+    if (m_declinedProjectTrust.contains(signature))
+        return allowed;
+
+    QStringList listing;
+    for (const QString &name : untrusted) {
+        const bool native = name.endsWith(QStringLiteral(".so"), Qt::CaseInsensitive)
+            || name.endsWith(QStringLiteral(".dll"), Qt::CaseInsensitive)
+            || name.endsWith(QStringLiteral(".dylib"), Qt::CaseInsensitive);
+        listing.append(QStringLiteral("%1  (SHA-256 %2)%3").arg(name, current.value(name).left(12),
+                                                                 native ? QStringLiteral(" — native code")
+                                                                        : QString()));
+    }
+    const auto answer = QMessageBox::question(
+        this, QStringLiteral("Trust project plugins?"),
+        QStringLiteral("This project ships plugins in .fast-ide/plugins that Fast IDE has "
+                       "not verified:\n\n%1\n\nNative libraries run inside the IDE with your "
+                       "permissions; manifests can also define build/run commands. Load them?")
+            .arg(listing.join(QLatin1Char('\n'))),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+    if (answer != QMessageBox::Yes) {
+        m_declinedProjectTrust.insert(signature);
+        appendOutput(QStringLiteral("Blocked untrusted project plugins in %1 (see Tools > Languages & Plugins).\n")
+                         .arg(displayPath(m_projectRoot)),
+                     true);
+        return allowed;
+    }
+    m_trustedProjectPlugins.insert(m_projectRoot, current);
+    saveSettings();
+    appendOutput(QStringLiteral("Trusted project plugins in %1.\n").arg(displayPath(m_projectRoot)));
+    return current.keys();
+}
+
 void MainWindow::refreshLanguages()
 {
-    m_languages = Languages::parse(m_plugins.languages(m_projectRoot), &m_pluginDirectories,
-                                   &m_pluginErrors);
+    m_allowedProjectPlugins = gateProjectPlugins();
+    const QString allowedJson =
+        QString::fromUtf8(QJsonDocument(QJsonArray::fromStringList(m_allowedProjectPlugins)).toJson());
+    m_languages = Languages::parse(m_plugins.languages_gated(m_projectRoot, allowedJson),
+                                   &m_pluginDirectories, &m_pluginErrors);
     for (int index = 0; index < m_tabs->count(); ++index) {
         auto *editor = editorIn(m_tabs->widget(index));
         if (!editor)

@@ -115,6 +115,9 @@ private:
     void onToolFinished(int code);
 
     void refreshLanguages();
+    // Ask once per unchanged set whether this project's local plugins may
+    // load; returns the allowed bare file names (hash-pinned in settings).
+    QStringList gateProjectPlugins();
     const LanguageSpec *currentLanguage() const;
     QString commandFor(const LanguageSpec &language, bool build) const;
     void buildFile(bool thenRun);
@@ -252,6 +255,9 @@ private:
     QMenu *m_macroPlayMenu = nullptr;
     QMenu *m_macroDeleteMenu = nullptr;
     QHash<QString, QStringList> m_macros;
+    QHash<QString, QHash<QString, QString>> m_trustedProjectPlugins;
+    QSet<QString> m_declinedProjectTrust;
+    QStringList m_allowedProjectPlugins;
     QTextBrowser *m_preview = nullptr;
     QDockWidget *m_previewDock = nullptr;
     QTimer *m_previewTimer = nullptr;

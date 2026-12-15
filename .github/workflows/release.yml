@@ -1,0 +1,144 @@
+name: Release
+
+on:
+  release:
+    types: [ published ]
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+  APP_NAME: fast-ide
+  APP_VERSION: 0.1.0
+
+jobs:
+  build-and-publish:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-24.04, windows-latest ]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # ---------------- Linux ----------------
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -y
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl git cmake build-essential \
+            qt6-base-dev qt6-tools-dev qt6-tools-dev-tools \
+            libqt6svg6-dev libqt6networkauth6-dev \
+            fuse libgl1-mesa-glx libxkbcommon-x11-0
+
+      - name: Download linuxdeploy (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p tools
+          curl -Lo tools/linuxdeploy \
+            https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          curl -Lo tools/linuxdeploy-plugin-qt \
+            https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
+          chmod +x tools/linuxdeploy tools/linuxdeploy-plugin-qt
+
+      # ---------------- Windows ----------------
+      - name: Install Qt6 for Windows (MSVC)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          pip install aqtinstall
+          aqt install-qt desktop win64_msvc2019_64 6.8.0 `
+            --output "$env:RUNNER_TEMP/qt" `
+            --modules Qt6Base Qt6Tools Qt6Svg Qt6NetworkAuth Qt6ImageFormats
+          Write-Host "QT_PREFIX=$env:RUNNER_TEMP/qt/6.8.0/win64_msvc2019_64" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      # ---------------- Rust ----------------
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+
+      - name: Cache Rust & build output
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            rust/target
+          key: ${{ runner.os }}-cargo-rel-${{ hashFiles('rust/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-rel-
+
+      # ---------------- Build ----------------
+      - name: Configure (CMake)
+        shell: pwsh
+        run: |
+          $args = "-S . -B build -DCMAKE_BUILD_TYPE=Release"
+          if ($env:QT_PREFIX) { $args += " -DCMAKE_PREFIX_PATH=$env:QT_PREFIX" }
+          cmake $args
+
+      - name: Build
+        shell: pwsh
+        run: cmake --build build --config Release -j $env:NUMBER_OF_PROCESSORS
+
+      # ---------------- Package ----------------
+      - name: Prepare AppDir (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          rm -rf appdir && mkdir -p appdir/usr/bin appdir/usr/lib \
+            appdir/usr/share/applications appdir/usr/share/icons/hicolor/scalable/apps
+
+      - name: Bundle into AppDir (Linux)
+        if: runner.os == 'Linux'
+        env:
+          PATH: ${{ github.workspace }}/tools:$PATH
+          APPDIR: ${{ github.workspace }}/appdir
+        run: |
+          linuxdeploy --appimage-extract-and-run --appdir "$APPDIR" \
+            --desktop-file assets/fast-ide.desktop \
+            --icon-file assets/fast-ide.svg \
+            --exec build/fast-ide \
+            --plugin qt
+
+      - name: Generate AppImage (Linux)
+        if: runner.os == 'Linux'
+        id: pkg-linux
+        env:
+          PATH: ${{ github.workspace }}/tools:$PATH
+          APPDIR: ${{ github.workspace }}/appdir
+        run: |
+          OUTPUT="${{ github.workspace }}/${{ env.APP_NAME }}-${{ env.APP_VERSION }}-x86_64.AppImage"
+          linuxdeploy --appimage-extract-and-run --appdir "$APPDIR" \
+            --desktop-file assets/fast-ide.desktop \
+            --icon-file assets/fast-ide.svg \
+            --exec build/fast-ide \
+            --plugin qt \
+            --output appimage \
+            --appimage "$OUTPUT"
+          echo "path=$OUTPUT" >> "$GITHUB_OUTPUT"
+
+      - name: Package Windows zip
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "build/Release/${{ env.APP_NAME }}.exe" `
+            -DestinationPath "${{ env.APP_NAME }}-${{ env.APP_VERSION }}-win64.zip"
+        id: pkg-win
+
+      # ---------------- Publish to release ----------------
+      - name: Upload Windows asset to release
+        if: runner.os == 'Windows'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          gh release upload "${{ github.event.release.tag_name }}" "${{ env.APP_NAME }}-${{ env.APP_VERSION }}-win64.zip" --clobber
+      - name: Upload Linux asset to release
+        if: runner.os == 'Linux'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          gh release upload "${{ github.event.release.tag_name }}" "${{ env.APP_NAME }}-${{ env.APP_VERSION }}-x86_64.AppImage" --clobber

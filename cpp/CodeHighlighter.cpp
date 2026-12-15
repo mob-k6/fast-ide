@@ -233,7 +233,7 @@ void CodeHighlighter::highlightMarkdownBlock(const QString &text)
         applyMarkdownInline(text, QRegularExpression(QStringLiteral(R"(</?([A-Za-z][\w.]*))")), heading, 1);
         applyMarkdownInline(text, QRegularExpression(QStringLiteral(R"(([A-Za-z_][\w-]*)\s*=))")),
                             styled(m_colors.builtin), 1);
-        applyMarkdownInline(text, QRegularExpression(QStringLiteral(R"(\{[^{}]*\}")), styled(m_colors.function));
+        applyMarkdownInline(text, QRegularExpression(QStringLiteral(R"(\{[^{}]*\})")), styled(m_colors.function));
     }
     applyMarkdownInline(text, QRegularExpression(QStringLiteral(R"(<((?:https?://|mailto:)[^\s>]+|[^\s>]+@[^\s>]+)>))")),
                         link, 1);

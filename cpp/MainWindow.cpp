@@ -309,6 +309,12 @@ MainWindow::MainWindow(QWidget *parent)
     updateInterpreterLabel();
     updateWindowTitle();
 
+    if (qEnvironmentVariableIsSet("IDE_SHOW_PREVIEW")) {
+        if (m_previewAction)
+            m_previewAction->setChecked(true);
+        togglePreview(true);
+    }
+
     if (qEnvironmentVariableIsSet("IDE_SMOKE_TEST")
         || qEnvironmentVariableIsSet("IDE_SMOKE_CPP"))
         runSmokeTest();

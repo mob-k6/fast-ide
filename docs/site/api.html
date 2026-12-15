@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fast IDE — API reference</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="site-header">
+  <div class="header-inner">
+    <div class="brand"><div class="dot"></div>Fast IDE</div>
+    <nav class="nav">
+      <a href="index.html">Overview</a>
+      <a href="api.html" class="active">API reference</a>
+      <a href="plugins.html">Plugin development</a>
+      <a href="marketplace.html">Marketplace index</a>
+    </nav>
+  </div>
+</header>
+
+<div class="wrap docs-shell">
+  <aside class="sidebar">
+    <h5>API reference</h5>
+    <ul>
+      <li><a href="#placeholders">Command placeholders</a></li>
+      <li><a href="#pluginhost">PluginHost</a></li>
+      <li><a href="#lspclient">LspClient</a></li>
+      <li><a href="#settings">Settings</a></li>
+      <li><a href="#toolrunner">ToolRunner</a></li>
+    </ul>
+  </aside>
+
+  <main class="content">
+    <h2 id="placeholders">Command placeholders</h2>
+    <p>Language manifests define <code>buildCommand</code> and <code>runCommand</code> strings that the IDE expands before executing:</p>
+    <table>
+      <thead><tr><th>Placeholder</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>{file}</code></td><td>Full path of the open file</td></tr>
+        <tr><td><code>{dir}</code></td><td>Directory containing the file</td></tr>
+        <tr><td><code>{base}</code></td><td>File name without extension</td></tr>
+        <tr><td><code>{name}</code></td><td>File name with extension</td></tr>
+        <tr><td><code>{ext}</code></td><td>File extension</td></tr>
+        <tr><td><code>{project}</code></td><td>Project root, or the file&rsquo;s directory if no project is open</td></tr>
+        <tr><td><code>{interpreter}</code></td><td>Configured interpreter for the language</td></tr>
+      </tbody>
+    </table>
+    <p class="callout info"><strong>Example (C):</strong> <code>cc -std=c17 -g -O2 -Wall {file} -o {dir}/{base}</code></p>
+
+    <h2 id="pluginhost">PluginHost &mdash; languages, themes, paths</h2>
+    <p>Exposed to C++ as <code>python_ide::PluginHost</code> (CxxQt <code>qobject</code>, namespace <code>python_ide</code>).</p>
+
+    <h3>languages(project_root) &rarr; QString</h3>
+    <p>Returns the full language table as JSON:</p>
+    <pre><code>{
+  "languages": [ { "id": "python", … }, … ],
+  "directories": [ "~/.config/fast-ide/plugins", "&lt;root&gt;/.fast-ide/plugins" ],
+  "errors": [ "…" ]
+}</code></pre>
+    <p>Built-ins come first; a plugin with the same <code>id</code> replaces a built-in. Plugins are searched in the user plugin folder and (optionally) <code>&lt;project&gt;/.fast-ide/plugins</code>. Shared libraries (<code>.so</code>) load last, so a <code>.so</code> wins over a manifest with the same id.</p>
+
+    <h3>expand(command, file, project_root, interpreter) &rarr; QString</h3>
+    <p>Replaces the placeholders above in a build or run command.</p>
+
+    <h3>themes(project_root) &rarr; QString</h3>
+    <p>Returns the theme table as JSON:</p>
+    <pre><code>{
+  "themes": [ { "id": "dark", … }, { "id": "light", … }, … ],
+  "directories": [ "~/.config/fast-ide/themes", "&lt;root&gt;/.fast-ide/themes" ],
+  "errors": [ "…" ]
+}</code></pre>
+    <p>Built-in themes are <code>dark</code> and <code>light</code>. User themes replace built-ins with the same <code>id</code>; missing colours fall back to the matching built-in theme.</p>
+
+    <h3>save_theme(theme_json) &rarr; QString</h3>
+    <p>Persists a theme object (must include <code>id</code>) to the user themes folder as <code>&lt;safe-id&gt;.json</code> and returns the written path. Returns an empty string on failure.</p>
+
+    <h3>user_theme_dir() / user_plugin_dir() &rarr; QString</h3>
+    <p>Return the absolute folders where the user drops theme and plugin files.</p>
+
+    <h2 id="lspclient">LspClient &mdash; language server protocol</h2>
+    <p>Exposed to C++ as <code>python_ide::LspClient</code> (runs on its own Qt thread). One server at a time; starting a new server stops the previous one. Requests made before <code>initialize</code> completes are queued and flushed in order.</p>
+
+    <h3>Methods</h3>
+    <table>
+      <thead><tr><th>Method</th><th>Description</th></tr></thead>
+      <tbody>
+        <tr><td><code>start(server, root)</code></td><td>Launch an LSP server (<code>server</code> is a command line split on whitespace) rooted at <code>root</code>. Sends <code>initialize</code> with textDocument/workspace capabilities.</td></tr>
+        <tr><td><code>stop()</code></td><td>Send <code>shutdown</code> + <code>exit</code>, kill the process, clear state.</td></tr>
+        <tr><td><code>open_file(path, text)</code></td><td><code>textDocument/didOpen</code> (version 1, language id from extension).</td></tr>
+        <tr><td><code>change_file(path, text)</code></td><td><code>textDocument/didChange</code>, incrementing the file version.</td></tr>
+        <tr><td><code>close_file(path)</code></td><td><code>textDocument/didClose</code>.</td></tr>
+        <tr><td><code>goto_definition(path, line, character)</code></td><td><code>textDocument/definition</code>; result via <code>definition_result</code>.</td></tr>
+        <tr><td><code>find_references(path, line, character)</code></td><td><code>textDocument/references</code> (<code>includeDeclaration: true</code>); result via <code>references_result</code>.</td></tr>
+        <tr><td><code>hover(path, line, character)</code></td><td><code>textDocument/hover</code>; result via <code>hover_result</code>.</td></tr>
+        <tr><td><code>rename(path, line, character, new_name)</code></td><td><code>textDocument/rename</code>; result via <code>rename_result</code> (WorkspaceEdit JSON).</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Signals</h3>
+    <table>
+      <thead><tr><th>Signal</th><th>Payload</th><th>Description</th></tr></thead>
+      <tbody>
+        <tr><td><code>diagnostics</code></td><td><code>path</code>, <code>diagnostics</code> (JSON array string)</td><td><code>textDocument/publishDiagnostics</code></td></tr>
+        <tr><td><code>definition_result</code></td><td><code>locations</code> (JSON array string)</td><td>Response to <code>goto_definition</code></td></tr>
+        <tr><td><code>references_result</code></td><td><code>locations</code> (JSON array string)</td><td>Response to <code>find_references</code></td></tr>
+        <tr><td><code>hover_result</code></td><td><code>contents</code> (raw JSON string)</td><td>Response to <code>hover</code></td></tr>
+        <tr><td><code>rename_result</code></td><td><code>edit</code> (WorkspaceEdit JSON string)</td><td>Response to <code>rename</code></td></tr>
+        <tr><td><code>server_message</code></td><td><code>text</code></td><td><code>window/showMessage</code>, stderr lines, start failures</td></tr>
+        <tr><td><code>exited</code></td><td><code>code</code> (int)</td><td>Server process exit code</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Language id from extension</h3>
+    <p><code>py</code>/<code>pyi</code> &rarr; <code>python</code>; <code>c</code> &rarr; <code>c</code>;
+    <code>cpp</code>/<code>cc</code>/<code>cxx</code>/<code>hpp</code>/<code>hh</code>/<code>hxx</code>/<code>h</code> &rarr; <code>cpp</code>;
+    <code>rs</code> &rarr; <code>rust</code>; everything else &rarr; <code>plaintext</code>.</p>
+
+    <h2 id="settings">Settings &mdash; user and project config</h2>
+    <p>Exposed to C++ as <code>python_ide::Settings</code>.</p>
+    <table>
+      <thead><tr><th>Method</th><th>Description</th></tr></thead>
+      <tbody>
+        <tr><td><code>load() &rarr; QString</code></td><td>Whole user settings document as JSON text (empty when missing).</td></tr>
+        <tr><td><code>save(json) &rarr; bool</code></td><td>Write the settings document to <code>~/.config/fast-ide/settings.json</code>.</td></tr>
+        <tr><td><code>path() &rarr; QString</code></td><td>Absolute path of the settings file.</td></tr>
+        <tr><td><code>project_load(root) &rarr; QString</code></td><td>Project config <code>&lt;root&gt;/.fast-ide/project.json</code> as JSON text (empty when missing).</td></tr>
+        <tr><td><code>project_save(root, json) &rarr; bool</code></td><td>Write project config.</td></tr>
+        <tr><td><code>project_path(root) &rarr; QString</code></td><td>Absolute path of the project config file.</td></tr>
+      </tbody>
+    </table>
+
+    <h2 id="toolrunner">ToolRunner &mdash; external tools</h2>
+    <p>Exposed to C++ as <code>python_ide::ToolRunner</code> (runs on its own Qt thread).</p>
+    <table>
+      <thead><tr><th>Method</th><th>Description</th></tr></thead>
+      <tbody>
+        <tr><td><code>run(program, args, cwd)</code></td><td>Spawn <code>program</code> with <code>args</code> (newline-split) in <code>cwd</code>; pipes stdout/stderr.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>Signals</h3>
+    <table>
+      <thead><tr><th>Signal</th><th>Payload</th><th>Description</th></tr></thead>
+      <tbody>
+        <tr><td><code>output</code></td><td><code>line</code> (string)</td><td>One line of stdout/stderr</td></tr>
+        <tr><td><code>finished</code></td><td><code>code</code> (int)</td><td>Process exit code (<code>-1</code> on spawn failure)</td></tr>
+      </tbody>
+    </table>
+    <p class="callout info"><strong>Typical use:</strong> run <code>ruff</code>, <code>pyright</code>, <code>clang-tidy</code> etc. for the problems panel.</p>
+  </main>
+</div>
+
+<footer>
+  Fast IDE docs &middot; <a style="color:var(--muted)">GitHub repo</a> &middot;
+  <a style="color:var(--muted)">Plugin development</a> &middot;
+  <a style="color:var(--muted)">Marketplace index</a>
+</footer>
+</body>
+</html>

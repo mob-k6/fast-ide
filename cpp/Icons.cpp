@@ -19,9 +19,12 @@ QIcon get(const QStringList &names, QStyle::StandardPixmap fallback)
 
 QIcon app()
 {
-    return get({ QStringLiteral("applications-development"),
-                 QStringLiteral("utilities-terminal"),
-                 QStringLiteral("accessories-terminal") },
+    // Bundled tile icon (assets/fast-ide.svg via qrc) wins over the desktop
+    // theme so the app looks the same on every Linux setup.
+    if (const QIcon bundled(QStringLiteral(":/icons/fast-ide.svg")); !bundled.isNull())
+        return bundled;
+    return get({ QStringLiteral("fast-ide"), QStringLiteral("applications-development"),
+                 QStringLiteral("utilities-terminal"), QStringLiteral("accessories-terminal") },
                QStyle::SP_ComputerIcon);
 }
 

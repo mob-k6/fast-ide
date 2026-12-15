@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Fast IDE
+Comment=Lightweight, fast IDE for Python, C and C++ with plugin support
+Exec=fast-ide %F
+Icon=fast-ide
+Terminal=false
+Categories=Development;IDE;
+MimeType=text/x-python;text/x-c;text/x-c++src;
+StartupWMClass=fast-ide

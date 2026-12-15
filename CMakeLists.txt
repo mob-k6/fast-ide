@@ -4,6 +4,7 @@ project(python_ide LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTORCC ON)
 
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Network)
 
@@ -27,6 +28,7 @@ cxx_qt_import_crate(
 )
 
 add_executable(fast-ide
+  assets/fast-ide.qrc
   cpp/main.cpp
   cpp/MainWindow.cpp
   cpp/MainWindow.h
@@ -47,6 +49,10 @@ add_executable(fast-ide
   cpp/Theme.h
 )
 target_link_libraries(fast-ide PRIVATE ide_qt Qt::Widgets Qt::Network)
+
+install(TARGETS fast-ide RUNTIME DESTINATION bin)
+install(FILES assets/fast-ide.svg DESTINATION share/icons/hicolor/scalable/apps)
+install(FILES assets/fast-ide.desktop DESTINATION share/applications)
 
 # Example shared-library plugin (.so); the single fast-ide binary dlopens it.
 add_library(fastide-plugin-rust SHARED plugins/rust_language.c)

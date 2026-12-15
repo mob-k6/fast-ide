@@ -1,6 +1,6 @@
 # fast-ide
 
-A lightweight desktop IDE: Qt6/C++ frontend, Rust core, glued with CxxQt.
+A lightweight, easy-to-use **alternative to VS Code** for programming and development — versatile across Python, C, C++, Rust, Markdown/MDX and more through LSP, themes and an open plugin ecosystem. Fast to start and light on resources, with a Qt6/C++ frontend and Rust core glued with CXX-Qt.
 
 Built-in: Python, C, C++, Markdown, MDX.  
 Extensible: JSON language manifests, native `.so` plugins, themes, a plugin marketplace, an LSP client, and an external tool runner.

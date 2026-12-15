@@ -355,7 +355,9 @@ void MainWindow::onHoverResult(const QString &json)
         stripMarkdownFences(hoverTextOf(root.value(QStringLiteral("contents"))));
     if (text.isEmpty() || !m_hoverEditor)
         return;
-    QToolTip::showText(QCursor::pos(), text, m_hoverEditor.data(), QRect(), 8000);
+    // Associate the tooltip with the viewport — the widget actually under
+    // the mouse — or the platform tooltip logic can refuse to display it.
+    QToolTip::showText(QCursor::pos(), text, m_hoverEditor->viewport(), QRect(), 8000);
 }
 
 void MainWindow::onCompletionResult(const QString &json)

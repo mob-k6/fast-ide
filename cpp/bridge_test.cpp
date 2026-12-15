@@ -10,9 +10,14 @@
 #include <QFile>
 #include <QEventLoop>
 #include <QKeyEvent>
+#include <QCursor>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMouseEvent>
 #include <QMimeData>
+#include <QToolTip>
 #include <QTemporaryDir>
+#include <QTextBlock>
 #include <QTextCursor>
 #include <QTimer>
 #include <QUrl>
@@ -271,6 +276,74 @@ while True:
                   && !hoverText.contains(QStringLiteral("\"contents\":\"\"")),
               "real pylsp hover has contents");
         check(completionText.contains(QStringLiteral("greet")), "real pylsp completion has greet");
+        lsp.stop();
+    }
+
+    // Hover chain, mimicking MainWindow wiring against real pylsp:
+    // viewport mouse-move -> hover timer -> LSP hover -> QToolTip at cursor.
+    if (qEnvironmentVariableIsSet("FASTIDE_REAL_PYLS")) {
+        const EditorColors colors;
+        CodeEditor editor(colors);
+        editor.resize(800, 400);
+        editor.show();
+        const QString doc = directory.filePath(QStringLiteral("hover.py"));
+        const QString text =
+            QStringLiteral("def greet(name: str) -> str:\n    return name\n\ngreet('x')\n");
+        editor.setFileName(doc);
+        editor.setPlainText(text);
+        app.processEvents();
+
+        python_ide::LspClient lsp;
+        bool tooltipVisible = false;
+        QString hoverJson;
+        QTimer timer;
+        timer.setSingleShot(true);
+        timer.setInterval(50);
+        QEventLoop loop;
+        QObject::connect(&timer, &QTimer::timeout, &app, [&lsp, &editor, &doc] {
+            lsp.change_file(doc, editor.toPlainText());
+            lsp.hover(doc, 3, 1);
+        });
+        QObject::connect(&editor, &CodeEditor::hoverRequested, &app,
+                         [&timer](int line, int) {
+                             if (line >= 0)
+                                 timer.start();
+                         });
+        QObject::connect(&lsp, &python_ide::LspClient::hover_result, &app,
+                         [&hoverJson, &tooltipVisible, &editor, &loop](const QString &json) {
+                             hoverJson = json;
+                             const QJsonObject root = QJsonDocument::fromJson(json.toUtf8()).object();
+                             const QString value = root.value(QStringLiteral("contents"))
+                                                       .toObject()
+                                                       .value(QStringLiteral("value"))
+                                                       .toString()
+                                                       .trimmed();
+                             if (!value.isEmpty()) {
+                                 QToolTip::showText(QCursor::pos(), value, editor.viewport(), QRect(), 8000);
+                                 tooltipVisible = QToolTip::isVisible();
+                             }
+                             loop.quit();
+                         });
+        QTimer::singleShot(20000, &loop, &QEventLoop::quit);
+        lsp.start(qEnvironmentVariable("FASTIDE_REAL_PYLS"), directory.path());
+        lsp.open_file(doc, text);
+
+        QTextCursor cursor(editor.document());
+        cursor.setPosition(editor.document()->findBlockByNumber(3).position() + 1);
+        editor.setTextCursor(cursor);
+        app.processEvents();
+        const QPoint hoverPos = editor.cursorRect().center();
+        const QPointF hoverLocal(hoverPos);
+        const QPoint globalPos = editor.viewport()->mapToGlobal(hoverPos);
+        QCursor::setPos(globalPos);
+        QMouseEvent move(QEvent::MouseMove, hoverLocal, QPointF(globalPos), hoverLocal,
+                         Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(editor.viewport(), &move);
+        loop.exec();
+        std::fprintf(stderr, "hover chain json='%s' tooltipVisible=%d\n",
+                     qPrintable(hoverJson.left(160)), tooltipVisible);
+        check(tooltipVisible, "python hover tooltip becomes visible");
+        QToolTip::hideText();
         lsp.stop();
     }
 

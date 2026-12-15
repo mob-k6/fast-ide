@@ -523,8 +523,13 @@ void MainWindow::showAbout()
     QMessageBox::about(
         this, QStringLiteral("About Fast IDE"),
         QStringLiteral("<h3>Fast IDE</h3>"
-                       "<p>A lightweight, fast Python IDE for Linux, with C/C++ and plugin support.</p>"
-                       "<p>Rust owns application state, files and Python execution. "
+                       "<p>A lightweight, easy-to-use alternative to VS Code for programming "
+                       "and development.</p>"
+                       "<p>Versatile by design: Python, C, C++, Rust, Markdown/MDX and more, "
+                       "through LSP support, themes, and an open plugin ecosystem for "
+                       "languages, designer palettes and tools. Fast to start, light on "
+                       "resources, and focused on your code.</p>"
+                       "<p>Rust owns application state, files and execution. "
                        "Qt 6 Widgets draws the interface, connected through CXX-Qt.</p>"
                        "<p>Qt %1 &middot; Python: %2</p>")
             .arg(QString::fromLatin1(qVersion()), activeInterpreter()));

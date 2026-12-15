@@ -1,0 +1,265 @@
+#pragma once
+
+#include "Languages.h"
+#include "Themes.h"
+
+#include <QHash>
+#include <QPointer>
+#include <QSet>
+#include <QMainWindow>
+#include <QStringList>
+
+#include <ide_qt/src/env.cxxqt.h>
+#include <ide_qt/src/lsp.cxxqt.h>
+#include <ide_qt/src/plugins.cxxqt.h>
+#include <ide_qt/src/runner.cxxqt.h>
+#include <ide_qt/src/settings.cxxqt.h>
+#include <ide_qt/src/tools.cxxqt.h>
+#include <ide_qt/src/workspace.cxxqt.h>
+
+class CodeEditor;
+class EnvDialog;
+class MarketplaceDialog;
+class QAction;
+class QCheckBox;
+class QFileSystemModel;
+class QJsonObject;
+class QLabel;
+class QLineEdit;
+class QMenu;
+class QPlainTextEdit;
+class QNetworkAccessManager;
+class QProcess;
+class QTabWidget;
+class QTimer;
+class QToolBar;
+class QTreeView;
+
+class MainWindow : public QMainWindow
+{
+    Q_OBJECT
+public:
+    explicit MainWindow(QWidget *parent = nullptr);
+    ~MainWindow() override;
+    void openPath(const QString &path);
+
+protected:
+    void closeEvent(QCloseEvent *event) override;
+
+private:
+    enum class ToolPurpose { None, Lint, Format, TypeCheck };
+
+    void createActions();
+    void createMenus();
+    void createToolBar();
+    void createExplorer();
+    void createBottomPanel();
+    void createStatusBar();
+    void createFindBar();
+
+    void loadSettings();
+    void saveSettings();
+    QJsonObject settingsObject() const;
+    void applyTheme();
+    void applyThemeSpec(const ThemeSpec &theme);
+    void refreshThemes();
+    const ThemeSpec &currentTheme() const;
+    void setTheme(const QString &id);
+    void rebuildThemeMenu();
+    void applyEditorSettings();
+
+    CodeEditor *currentEditor() const;
+    CodeEditor *createEditor(const QString &path = QString(), const QString &text = QString());
+    CodeEditor *editorForPath(const QString &path) const;
+
+    void newFile();
+    void openFileDialog();
+    bool openFile(const QString &path);
+    void openProjectDialog();
+    void setProject(const QString &root);
+    void saveCurrent();
+    bool saveCurrentAs();
+    bool saveEditor(CodeEditor *editor, const QString &path);
+    void closeTab(int index);
+    bool closeAll();
+    bool maybeClose(CodeEditor *editor);
+
+    void runFile();
+    void runSelection();
+    void runWithArguments();
+    void stopProgram();
+    void setRunning(bool running);
+    void startConsole();
+    void startTerminal();
+    void stopConsole();
+    void sendConsoleLine();
+    bool isPythonContext() const;
+    void updateLanguageActions();
+    void clearOutput();
+    void appendOutput(const QString &text, bool error = false);
+
+    void showEnvironments();
+    void showEditorSettings();
+    void lintWithRuff();
+    void formatWithRuff();
+    void typeCheckWithPyright();
+    void runTool(const QString &program, const QStringList &arguments, ToolPurpose purpose);
+    void onToolFinished(int code);
+
+    void refreshLanguages();
+    const LanguageSpec *currentLanguage() const;
+    QString commandFor(const LanguageSpec &language, bool build) const;
+    void buildFile(bool thenRun);
+    void runProgram();
+    void onBuildFinished(int code);
+    void showPlugins();
+    void showMarketplace();
+    void installMarketplaceEntry(const QString &name, const QString &kind, const QString &url,
+                                 const QString &fileName, const QString &payload);
+    QString pluginReport() const;
+    void showStatus(const QString &text, int ms = 3000);
+
+    void ensureLspServer();
+    void stopLspServer();
+    QString lspInstallDir() const;
+    QString installedLspBinary(const QString &languageId) const;
+    void installLspServer(const QString &languageId);
+    void finishLspInstall(const QString &languageId, bool ok);
+    void installLspForCurrent();
+    QString lspServerFor(const LanguageSpec &language) const;
+    void renderProblems();
+    void onLspDiagnostics(const QString &path, const QString &json);
+    void onDefinitionResult(const QString &json);
+    void onReferencesResult(const QString &json);
+    void onHoverResult(const QString &json);
+    void onRenameResult(const QString &json);
+    void gotoDefinition();
+    void findReferences();
+    void renameSymbol();
+
+    void loadProjectConfig();
+    void saveProjectConfig();
+    void showProjectSettings();
+    void closeProject();
+    QString effectiveRunArguments() const;
+
+    void findInProject();
+    void addRecentProject(const QString &root);
+    void updateRecentMenu();
+    void updateTabTitles();
+    void updateWindowTitle();
+    void updatePositionLabel(int line, int column);
+    void updateInterpreterLabel();
+    void focusFind(bool replace);
+    void performFind(bool backwards);
+    void replaceOne();
+    void replaceAllOccurrences();
+    void updateFindBar();
+    void goToLineDialog();
+    void showAbout();
+    void showCommandPalette();
+    void startTerminalIn(const QString &directory);
+    void runSmokeTest();
+
+    QString projectCwd() const;
+    QString activeInterpreter() const;
+    QStringList knownInterpreters() const;
+
+    // Rust-owned state and behaviour.
+    python_ide::Workspace m_workspace;
+    python_ide::Settings m_settings;
+    python_ide::Runner m_runner;
+    python_ide::Environment m_environment;
+    python_ide::ToolRunner m_tools;
+    python_ide::ToolRunner m_build;
+    python_ide::PluginHost m_plugins;
+    python_ide::LspClient m_lsp;
+
+    QTabWidget *m_tabs = nullptr;
+    QTreeView *m_tree = nullptr;
+    QFileSystemModel *m_fsModel = nullptr;
+    QTabWidget *m_bottom = nullptr;
+    QWidget *m_outputPage = nullptr;
+    QWidget *m_problemsPage = nullptr;
+    QWidget *m_consolePage = nullptr;
+    QPlainTextEdit *m_output = nullptr;
+    QPlainTextEdit *m_problems = nullptr;
+    QPlainTextEdit *m_console = nullptr;
+    QLineEdit *m_consoleInput = nullptr;
+    QToolBar *m_findBar = nullptr;
+    QLineEdit *m_findEdit = nullptr;
+    QLineEdit *m_replaceEdit = nullptr;
+    QCheckBox *m_caseCheck = nullptr;
+    QCheckBox *m_wordCheck = nullptr;
+    QAction *m_findNextAction = nullptr;
+    QAction *m_findPreviousAction = nullptr;
+    QAction *m_replaceAction = nullptr;
+    QAction *m_replaceAllAction = nullptr;
+    QLabel *m_positionLabel = nullptr;
+    QLabel *m_interpreterLabel = nullptr;
+    QLabel *m_stateLabel = nullptr;
+    QMenu *m_recentMenu = nullptr;
+    QMenu *m_themeMenu = nullptr;
+    QAction *m_runAction = nullptr;
+    QAction *m_stopAction = nullptr;
+    QAction *m_consoleStartAction = nullptr;
+    QAction *m_consoleStopAction = nullptr;
+    QAction *m_terminalStartAction = nullptr;
+    QAction *m_terminalStopAction = nullptr;
+    QAction *m_runSelectionAction = nullptr;
+    QAction *m_lintAction = nullptr;
+    QAction *m_formatAction = nullptr;
+    QAction *m_typeCheckAction = nullptr;
+    QLabel *m_consolePrompt = nullptr;
+    bool m_terminalIsPython = false;
+    QAction *m_foldAction = nullptr;
+    QAction *m_unfoldAction = nullptr;
+    EnvDialog *m_envDialog = nullptr;
+
+    QString m_projectRoot;
+    QList<LanguageSpec> m_languages;
+    QStringList m_pluginDirectories;
+    QStringList m_pluginErrors;
+    QHash<QString, QStringList> m_languageOverrides;
+    QHash<QString, QStringList> m_projectLanguages;
+    QString m_projectLanguage;
+    QString m_projectRunArguments;
+    QList<ThemeSpec> m_themes;
+    QStringList m_themeDirectories;
+    QStringList m_themeErrors;
+    QString m_themeId = QStringLiteral("dark");
+    QStringList m_recentProjects;
+    QHash<QString, QString> m_projectInterpreters;
+    QString m_interpreter;
+    QString m_runArguments;
+    QString m_pendingFormatPath;
+    QString m_toolProblems;
+    QString m_marketplaceIndex;
+    MarketplaceDialog *m_marketplace = nullptr;
+    QHash<QString, QList<LspDiagnostic>> m_diagnostics;
+    bool m_lspRunning = false;
+    QString m_lspLanguageId;
+    QSet<QString> m_lspOpenDocs;
+    QSet<QString> m_lspUnavailable;
+    QSet<QString> m_lspInstallAttempted;
+    QSet<QString> m_lspInstalling;
+    QString m_installLanguage;
+    QProcess *m_installProcess = nullptr;
+    QNetworkAccessManager *m_net = nullptr;
+    QTimer *m_syncTimer = nullptr;
+    QTimer *m_hoverTimer = nullptr;
+    QPointer<CodeEditor> m_syncEditor;
+    QPointer<CodeEditor> m_hoverEditor;
+    int m_hoverLine = -1;
+    int m_hoverColumn = -1;
+    ToolPurpose m_toolPurpose = ToolPurpose::None;
+    bool m_dark = true;
+    QString m_fontFamily;
+    int m_fontSize = 11;
+    int m_tabWidth = 4;
+    bool m_useSpaces = true;
+    bool m_wordWrap = false;
+    bool m_running = false;
+    bool m_buildThenRun = false;
+    QTimer *m_statusTimer = nullptr;
+};

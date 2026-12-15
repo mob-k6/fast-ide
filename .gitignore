@@ -1,0 +1,4 @@
+/build/
+rust/target/
+*.autosave
+CMakeUserPresets.json

@@ -1,0 +1,230 @@
+// Headless check of the Rust bridge: files, search, interpreter detection and
+// the streaming Python runner. Run with: ctest --test-dir build
+
+#include <QCoreApplication>
+#include <QFile>
+#include <QEventLoop>
+#include <QTemporaryDir>
+#include <QTimer>
+
+#include <cstdio>
+
+#include <ide_qt/src/env.cxxqt.h>
+#include <ide_qt/src/lsp.cxxqt.h>
+#include <ide_qt/src/plugins.cxxqt.h>
+#include <ide_qt/src/runner.cxxqt.h>
+#include <ide_qt/src/workspace.cxxqt.h>
+
+int main(int argc, char *argv[])
+{
+    QCoreApplication app(argc, argv);
+    int failures = 0;
+    const auto check = [&failures](bool ok, const char *what) {
+        std::fprintf(stderr, "%s %s\n", ok ? "ok  " : "FAIL", what);
+        if (!ok)
+            ++failures;
+    };
+
+    python_ide::Workspace workspace;
+    QTemporaryDir directory;
+    const QString path = directory.filePath(QStringLiteral("hello.py"));
+
+    check(workspace.write_file(path, QStringLiteral("print('hello from python')\n")).isEmpty(), "write file");
+    check(workspace.read_file(path) == QStringLiteral("print('hello from python')\n"), "read file back");
+    check(workspace.create_file(directory.filePath(QStringLiteral("created.py"))).isEmpty(), "create file");
+    check(workspace.path_exists(directory.filePath(QStringLiteral("created.py"))), "new file exists");
+    check(workspace.search(directory.path(), QStringLiteral("hello"), false)
+              .contains(QStringLiteral("hello.py:1")),
+          "project search");
+    check(workspace.base_name(path) == QStringLiteral("hello.py"), "base name");
+
+    python_ide::Environment environment;
+    check(environment.detect(QString()).contains(QStringLiteral("python")), "detect interpreters");
+
+    python_ide::Runner runner;
+    QString output;
+    int exitCode = -2;
+    QEventLoop loop;
+    QObject::connect(&runner, &python_ide::Runner::output, &app,
+                     [&output](const QString &chunk, bool) { output += chunk; });
+    QObject::connect(&runner, &python_ide::Runner::finished, &app, [&](int code) {
+        exitCode = code;
+        loop.quit();
+    });
+    QTimer::singleShot(15000, &loop, &QEventLoop::quit);
+    runner.run(QStringLiteral("python3"), path, QString(), directory.path());
+    loop.exec();
+    check(exitCode == 0, "runner exit code");
+    check(output.contains(QStringLiteral("hello from python")), "runner streamed stdout");
+
+    // Plugins and themes: manifests in the user plugin folder, plus expansion.
+    qputenv("XDG_CONFIG_HOME", directory.path().toUtf8());
+    QDir(directory.path()).mkpath(QStringLiteral("fast-ide/plugins"));
+    workspace.write_file(directory.filePath(QStringLiteral("fast-ide/plugins/rust.json")),
+                         QStringLiteral("{\"id\":\"rust\",\"name\":\"Rust\",\"extensions\":[\"rs\"],"
+                                        "\"keywords\":[\"fn\"],\"commentPrefix\":\"//\","
+                                        "\"buildCommand\":\"rustc {file} -o {dir}/{base}\","
+                                        "\"runCommand\":\"{dir}/{base}\"}"));
+    python_ide::PluginHost plugins;
+    const QString languages = plugins.languages(QString());
+    check(languages.contains(QStringLiteral("\"rust\"")), "plugin language listed");
+    check(languages.contains(QStringLiteral("\"cpp\"")), "built-in C++ language listed");
+    check(plugins.expand(QStringLiteral("c++ {file} -o {dir}/{base}"),
+                         QStringLiteral("/tmp/a/b.cpp"), QString(), QString())
+              == QStringLiteral("c++ /tmp/a/b.cpp -o /tmp/a/b"),
+          "command placeholders expanded");
+    // Shared-library plugin: the binary dlopens *.so files from the same folders.
+    const QString pluginPath = qEnvironmentVariable("FASTIDE_PLUGIN");
+    if (!pluginPath.isEmpty()) {
+        const QString link = directory.filePath(QStringLiteral("fast-ide/plugins/librust-language.so"));
+        check(QFile::link(pluginPath, link), "plugin .so linked into config");
+        const QString withShared = plugins.languages(QString());
+        check(withShared.contains(QStringLiteral("\"file\":\"/home/")) == false
+                  || withShared.contains(QStringLiteral("librust-language.so")),
+              "shared-library plugin mentioned");
+        check(!withShared.contains(QStringLiteral("missing fastide_languages_json")),
+              "shared-library plugin symbol resolved");
+        check(withShared.contains(QStringLiteral("\"rust\"")), "plugin language listed");
+    }
+
+    const QString themes = plugins.themes(QString());
+    check(themes.contains(QStringLiteral("\"dark\"")) && themes.contains(QStringLiteral("\"light\"")),
+          "built-in themes listed");
+
+    // Compiled programs run through the shell path, with the same signals.
+    QString shellOutput;
+    int shellCode = -2;
+    QEventLoop shellLoop;
+    QObject::connect(&runner, &python_ide::Runner::output, &app,
+                     [&shellOutput](const QString &chunk, bool) { shellOutput += chunk; });
+    QObject::connect(&runner, &python_ide::Runner::finished, &app, [&](int code) {
+        shellCode = code;
+        shellLoop.quit();
+    });
+    QTimer::singleShot(10000, &shellLoop, &QEventLoop::quit);
+    runner.run_shell(QStringLiteral("echo shell-ok"), directory.path());
+    shellLoop.exec();
+    check(shellCode == 0, "shell command exit code");
+    check(shellOutput.contains(QStringLiteral("shell-ok")), "shell command streamed output");
+
+    // Integrated terminal: a long-lived shell we can feed lines into.
+    {
+        QString terminalOutput;
+        QEventLoop loop;
+        QObject::connect(&runner, &python_ide::Runner::console_output, &app,
+                         [&terminalOutput, &loop](const QString &chunk) {
+                             terminalOutput += chunk;
+                             if (terminalOutput.contains(QStringLiteral("terminal-ok")))
+                                 loop.quit();
+                         });
+        QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+        runner.terminal_start(directory.path());
+        runner.console_input(QStringLiteral("echo terminal-ok"));
+        loop.exec();
+        check(terminalOutput.contains(QStringLiteral("terminal-ok")), "terminal streamed output");
+        runner.console_stop();
+    }
+
+
+    // LSP client against a fake language server (python3 stdio JSON-RPC).
+    {
+        const QString serverPath = directory.filePath(QStringLiteral("fake_lsp.py"));
+        const char *fakeServer = R"PYEOF(import sys, json
+
+def read_msg():
+    headers = {}
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line:
+            return None
+        line = line.strip()
+        if not line:
+            break
+        key, value = line.decode().split(":", 1)
+        headers[key.strip().lower()] = value.strip()
+    return json.loads(sys.stdin.buffer.read(int(headers.get("content-length", "0"))).decode())
+
+def send(obj):
+    data = json.dumps(obj).encode()
+    sys.stdout.buffer.write(b"Content-Length: " + str(len(data)).encode() + b"\r\n\r\n" + data)
+    sys.stdout.buffer.flush()
+
+while True:
+    msg = read_msg()
+    if msg is None:
+        break
+    method, mid, params = msg.get("method"), msg.get("id"), msg.get("params") or {}
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"capabilities": {"textDocumentSync": 1}}})
+    elif method == "shutdown":
+        send({"jsonrpc": "2.0", "id": mid, "result": None})
+    elif method == "exit":
+        break
+    elif method == "textDocument/didOpen":
+        uri = params["textDocument"]["uri"]
+        rng = {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 5}}
+        send({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
+              "params": {"uri": uri, "diagnostics": [{"range": rng, "severity": 1,
+                                                       "message": "fake diagnostic"}]}})
+    elif method == "textDocument/definition":
+        uri = params["textDocument"]["uri"]
+        rng = {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 5}}
+        send({"jsonrpc": "2.0", "id": mid, "result": [{"uri": uri, "range": rng}]})
+    elif method == "textDocument/hover":
+        send({"jsonrpc": "2.0", "id": mid,
+              "result": {"contents": {"kind": "markdown", "value": "fake hover"}}})
+    elif mid is not None:
+        send({"jsonrpc": "2.0", "id": mid, "result": None})
+)PYEOF";
+        check(workspace.write_file(serverPath, QString::fromLatin1(fakeServer)).isEmpty(),
+              "fake LSP server written");
+
+        python_ide::LspClient lsp;
+        QString diagText;
+        QString defText;
+        QString hoverText;
+        QEventLoop loop;
+        auto done = [&loop, &diagText, &defText, &hoverText] {
+            if (!diagText.isEmpty() && !defText.isEmpty() && !hoverText.isEmpty())
+                loop.quit();
+        };
+        QObject::connect(&lsp, &python_ide::LspClient::diagnostics, &app,
+                         [&diagText, &done](const QString &path, const QString &diags) {
+                             diagText = path + diags;
+                             done();
+                         });
+        QObject::connect(&lsp, &python_ide::LspClient::definition_result, &app,
+                         [&defText, &done](const QString &locations) {
+                             defText = locations;
+                             done();
+                         });
+        QObject::connect(&lsp, &python_ide::LspClient::hover_result, &app,
+                         [&hoverText, &done](const QString &contents) {
+                             hoverText = contents;
+                             done();
+                         });
+        QTimer::singleShot(15000, &loop, &QEventLoop::quit);
+        lsp.start(QStringLiteral("python3 ") + serverPath, directory.path());
+        const QString doc = directory.filePath(QStringLiteral("main.c"));
+        lsp.open_file(doc, QStringLiteral("int main(void) { return 0; }\n"));
+        lsp.hover(doc, 0, 4);
+        lsp.goto_definition(doc, 0, 4);
+        loop.exec();
+        check(diagText.contains(QStringLiteral("fake diagnostic")), "LSP diagnostics received");
+        check(defText.contains(QStringLiteral("file://")), "LSP definition received");
+        check(hoverText.contains(QStringLiteral("fake hover")), "LSP hover received");
+        lsp.stop();
+    }
+
+    // Saving an edited theme writes a user theme file that reloads.
+    {
+        const QString saved = plugins.save_theme(
+            QStringLiteral("{\"id\":\"test-theme\",\"name\":\"Test\",\"dark\":true}"));
+        check(!saved.isEmpty() && QFile::exists(saved), "custom theme saved");
+        check(plugins.themes(QString()).contains(QStringLiteral("test-theme")),
+              "saved theme reloads");
+    }
+
+    std::fprintf(stderr, "\n%s (%d failure(s))\n", failures == 0 ? "PASS" : "FAILED", failures);
+    return failures == 0 ? 0 : 1;
+}

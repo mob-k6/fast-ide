@@ -1,0 +1,2611 @@
+#include "MainWindow.h"
+
+#include <QAction>
+#include <QApplication>
+#include <QCheckBox>
+#include <QCursor>
+#include <QCloseEvent>
+#include <QDir>
+#include <QDockWidget>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QFileSystemModel>
+#include <QHBoxLayout>
+#include <QIcon>
+#include <QInputDialog>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMenu>
+#include <QMenuBar>
+#include <QMessageBox>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QPlainTextEdit>
+#include <QProcess>
+#include <QScrollBar>
+#include <QSettings>
+#include <QStandardPaths>
+#include <QStatusBar>
+#include <QStyle>
+#include <QStyleFactory>
+#include <QTabWidget>
+#include <QTextBlock>
+#include <QTextCursor>
+#include <QTimer>
+#include <QToolTip>
+#include <QUrl>
+#include <QToolBar>
+#include <QTreeView>
+#include <QVBoxLayout>
+
+#include <algorithm>
+#include <cstdio>
+
+#include "CodeEditor.h"
+#include "Dialogs.h"
+#include "Icons.h"
+#include "Theme.h"
+
+namespace
+{
+QString displayPath(const QString &path)
+{
+    return QDir::toNativeSeparators(path);
+}
+
+QKeySequence shortcut(const char *text)
+{
+    return QKeySequence(QString::fromLatin1(text));
+}
+
+struct LspLocation
+{
+    QString path;
+    int line = 0;
+    int column = 0;
+};
+
+QList<LspLocation> parseLspLocations(const QString &json)
+{
+    QList<LspLocation> locations;
+    const QJsonDocument document = QJsonDocument::fromJson(json.toUtf8());
+    const QJsonValue root = document.isArray() ? QJsonValue(document.array())
+                                               : QJsonValue(document.object());
+    const QJsonArray items = root.isArray() ? root.toArray() : QJsonArray{ root };
+    for (const QJsonValue &item : items) {
+        const QJsonObject object = item.toObject();
+        QString uri = object.value(QStringLiteral("uri")).toString();
+        QJsonObject range = object.value(QStringLiteral("range")).toObject();
+        if (uri.isEmpty()) { // LocationLink
+            uri = object.value(QStringLiteral("targetUri")).toString();
+            range = object.value(QStringLiteral("targetSelectionRange")).toObject();
+            if (range.isEmpty())
+                range = object.value(QStringLiteral("targetRange")).toObject();
+        }
+        if (uri.isEmpty())
+            continue;
+        const QJsonObject start = range.value(QStringLiteral("start")).toObject();
+        locations.append({ QUrl(uri).toLocalFile(), start.value(QStringLiteral("line")).toInt(),
+                           start.value(QStringLiteral("character")).toInt() });
+    }
+    return locations;
+}
+
+QString severityWord(int severity)
+{
+    switch (severity) {
+    case 1: return QStringLiteral("error");
+    case 2: return QStringLiteral("warning");
+    case 3: return QStringLiteral("information");
+    case 4: return QStringLiteral("hint");
+    default: return QStringLiteral("diagnostic");
+    }
+}
+
+// Hover contents can be a string, {value}, or an array of either.
+QString hoverTextOf(const QJsonValue &contents)
+{
+    if (contents.isString())
+        return contents.toString();
+    if (contents.isArray()) {
+        QStringList parts;
+        for (const QJsonValue &part : contents.toArray()) {
+            const QString text = hoverTextOf(part);
+            if (!text.isEmpty())
+                parts.append(text);
+        }
+        return parts.join(QLatin1Char('\n'));
+    }
+    return contents.toObject().value(QStringLiteral("value")).toString();
+}
+
+QString stripMarkdownFences(const QString &text)
+{
+    QStringList lines;
+    for (const QString &line : text.split(QLatin1Char('\n'))) {
+        if (line.trimmed().startsWith(QLatin1String("```")))
+            continue;
+        lines.append(line);
+    }
+    return lines.join(QLatin1Char('\n')).trimmed();
+}
+} // namespace
+
+MainWindow::MainWindow(QWidget *parent)
+    : QMainWindow(parent)
+{
+    setWindowTitle(QStringLiteral("Fast IDE"));
+    setWindowIcon(Icons::app());
+    resize(1360, 860);
+
+    m_fontFamily = Theme::monoFontFamily();
+    loadSettings();
+
+    m_tabs = new QTabWidget(this);
+    m_tabs->setDocumentMode(true);
+    m_tabs->setMovable(true);
+    m_tabs->setTabsClosable(true);
+    setCentralWidget(m_tabs);
+    connect(m_tabs, &QTabWidget::tabCloseRequested, this, &MainWindow::closeTab);
+    connect(m_tabs, &QTabWidget::currentChanged, this, [this] {
+        updateWindowTitle();
+        updateFindBar();
+        updateLanguageActions();
+    });
+
+    createActions();
+    createMenus();
+    createToolBar();
+    createExplorer();
+    createBottomPanel();
+    createStatusBar();
+    createFindBar();
+
+    connect(&m_runner, &python_ide::Runner::output, this,
+            [this](const QString &chunk, bool isError) { appendOutput(chunk, isError); });
+    connect(&m_runner, &python_ide::Runner::finished, this, [this](int code) {
+        setRunning(false);
+        appendOutput(QStringLiteral("\n[process exited with code %1]\n").arg(code), code != 0);
+    });
+    connect(&m_runner, &python_ide::Runner::console_output, this, [this](const QString &chunk) {
+        m_console->moveCursor(QTextCursor::End);
+        m_console->insertPlainText(chunk);
+        m_console->verticalScrollBar()->setValue(m_console->verticalScrollBar()->maximum());
+    });
+    connect(&m_runner, &python_ide::Runner::console_finished, this, [this](int code) {
+        m_terminalStartAction->setEnabled(true);
+        m_consoleStartAction->setEnabled(isPythonContext());
+        m_terminalStopAction->setEnabled(false);
+        m_consoleStopAction->setEnabled(false);
+        m_console->appendPlainText(QStringLiteral("\n[%1 exited with code %2]")
+                                       .arg(m_terminalIsPython ? QStringLiteral("Python console")
+                                                               : QStringLiteral("Terminal"))
+                                       .arg(code));
+    });
+
+    connect(&m_environment, &python_ide::Environment::venv_created, this,
+            [this](bool ok, const QString &message) {
+                const QString text = (ok ? QStringLiteral("\u2713 ") : QStringLiteral("\u2717 ")) + message;
+                if (m_envDialog)
+                    m_envDialog->appendLog(text);
+                appendOutput(text + QStringLiteral("\n"), !ok);
+            });
+    connect(&m_environment, &python_ide::Environment::packages_finished, this,
+            [this](bool ok, const QString &message) {
+                const QString text = (ok ? QStringLiteral("\u2713 ") : QStringLiteral("\u2717 ")) + message;
+                if (m_envDialog)
+                    m_envDialog->appendLog(text);
+                appendOutput(text + QStringLiteral("\n"), !ok);
+            });
+
+    connect(&m_tools, &python_ide::ToolRunner::output, this, [this](const QString &line) {
+        m_toolProblems += line;
+        renderProblems();
+    });
+    connect(&m_tools, &python_ide::ToolRunner::finished, this, &MainWindow::onToolFinished);
+
+    connect(&m_build, &python_ide::ToolRunner::output, this,
+            [this](const QString &line) { appendOutput(line, false); });
+    connect(&m_build, &python_ide::ToolRunner::finished, this, &MainWindow::onBuildFinished);
+
+    m_syncTimer = new QTimer(this);
+    m_syncTimer->setSingleShot(true);
+    m_syncTimer->setInterval(300);
+    connect(m_syncTimer, &QTimer::timeout, this, [this] {
+        if (m_syncEditor && m_lspRunning && !m_syncEditor->fileName().isEmpty())
+            m_lsp.change_file(m_syncEditor->fileName(), m_syncEditor->toPlainText());
+    });
+    m_hoverTimer = new QTimer(this);
+    m_hoverTimer->setSingleShot(true);
+    m_hoverTimer->setInterval(350);
+    connect(m_hoverTimer, &QTimer::timeout, this, [this] {
+        if (m_hoverEditor && m_lspRunning && !m_hoverEditor->fileName().isEmpty())
+            m_lsp.hover(m_hoverEditor->fileName(), m_hoverLine, m_hoverColumn);
+    });
+
+    connect(&m_lsp, &python_ide::LspClient::diagnostics, this, &MainWindow::onLspDiagnostics);
+    connect(&m_lsp, &python_ide::LspClient::definition_result, this, &MainWindow::onDefinitionResult);
+    connect(&m_lsp, &python_ide::LspClient::references_result, this, &MainWindow::onReferencesResult);
+    connect(&m_lsp, &python_ide::LspClient::hover_result, this, &MainWindow::onHoverResult);
+    connect(&m_lsp, &python_ide::LspClient::rename_result, this, &MainWindow::onRenameResult);
+    connect(&m_lsp, &python_ide::LspClient::server_message, this,
+            [this](const QString &text) {
+                if (!text.trimmed().isEmpty())
+                    showStatus(text.left(220), 6000);
+            });
+    connect(&m_lsp, &python_ide::LspClient::exited, this, [this](int) {
+        m_lspRunning = false;
+        m_lspLanguageId.clear();
+        m_lspOpenDocs.clear();
+    });
+
+    m_net = new QNetworkAccessManager(this);
+    m_installProcess = new QProcess(this);
+    connect(m_installProcess, &QProcess::readyReadStandardOutput, this, [this] {
+        appendOutput(QString::fromUtf8(m_installProcess->readAllStandardOutput()));
+    });
+    connect(m_installProcess, &QProcess::readyReadStandardError, this, [this] {
+        appendOutput(QString::fromUtf8(m_installProcess->readAllStandardError()), true);
+    });
+    connect(m_installProcess, &QProcess::finished, this, [this](int code, QProcess::ExitStatus) {
+        if (!m_installLanguage.isEmpty())
+            finishLspInstall(m_installLanguage, code == 0);
+    });
+
+    refreshThemes();
+    applyTheme();
+    applyEditorSettings();
+
+    QSettings windowState(QStringLiteral("fast-ide"), QStringLiteral("fast-ide"));
+    restoreGeometry(windowState.value(QStringLiteral("geometry")).toByteArray());
+    restoreState(windowState.value(QStringLiteral("windowState")).toByteArray());
+
+    const QString lastProject = [this] {
+        const QString json = m_settings.load();
+        if (json.isEmpty())
+            return QString();
+        return QJsonDocument::fromJson(json.toUtf8()).object().value(QStringLiteral("lastProject")).toString();
+    }();
+    if (!lastProject.isEmpty() && QDir(lastProject).exists())
+        setProject(lastProject);
+
+    refreshLanguages();
+
+    if (m_tabs->count() == 0) {
+        createEditor(QString(), QStringLiteral(
+            "# Fast IDE — Rust + Qt 6\n"
+            "# F5 runs this file, Ctrl+Shift+K opens the Python console.\n"
+            "\n"
+            "def greet(name: str) -> str:\n"
+            "    return f\"Hello, {name}!\"\n"
+            "\n"
+            "\n"
+            "if __name__ == \"__main__\":\n"
+            "    print(greet(\"world\"))\n"));
+    }
+
+    updateInterpreterLabel();
+    updateWindowTitle();
+
+    if (qEnvironmentVariableIsSet("IDE_SMOKE_TEST")
+        || qEnvironmentVariableIsSet("IDE_SMOKE_CPP"))
+        runSmokeTest();
+}
+
+MainWindow::~MainWindow() = default;
+
+QJsonObject MainWindow::settingsObject() const
+{
+    QJsonObject object;
+    object.insert(QStringLiteral("theme"), m_themeId);
+    object.insert(QStringLiteral("fontFamily"), m_fontFamily);
+    object.insert(QStringLiteral("fontSize"), m_fontSize);
+    object.insert(QStringLiteral("tabWidth"), m_tabWidth);
+    object.insert(QStringLiteral("useSpaces"), m_useSpaces);
+    object.insert(QStringLiteral("wordWrap"), m_wordWrap);
+    object.insert(QStringLiteral("lastProject"), m_projectRoot);
+    object.insert(QStringLiteral("recent"), QJsonArray::fromStringList(m_recentProjects));
+    object.insert(QStringLiteral("interpreter"), m_interpreter);
+    object.insert(QStringLiteral("marketplaceIndex"), m_marketplaceIndex);
+
+    QJsonObject languageOverrides;
+    for (auto it = m_languageOverrides.constBegin(); it != m_languageOverrides.constEnd(); ++it) {
+        QJsonObject entry;
+        entry.insert(QStringLiteral("buildCommand"), it.value().value(0));
+        entry.insert(QStringLiteral("runCommand"), it.value().value(1));
+        entry.insert(QStringLiteral("lspServer"), it.value().value(2));
+        languageOverrides.insert(it.key(), entry);
+    }
+    object.insert(QStringLiteral("languages"), languageOverrides);
+
+    QJsonObject interpreters;
+    for (auto it = m_projectInterpreters.constBegin(); it != m_projectInterpreters.constEnd(); ++it)
+        interpreters.insert(it.key(), it.value());
+    object.insert(QStringLiteral("projectInterpreters"), interpreters);
+    return object;
+}
+
+void MainWindow::loadSettings()
+{
+    const QString json = m_settings.load();
+    if (json.isEmpty())
+        return;
+    const QJsonObject object = QJsonDocument::fromJson(json.toUtf8()).object();
+    const QString theme = object.value(QStringLiteral("theme")).toString();
+    if (!theme.isEmpty())
+        m_themeId = theme;
+    m_dark = m_themeId != QLatin1String("light");
+    m_fontFamily = object.value(QStringLiteral("fontFamily")).toString(m_fontFamily);
+    m_fontSize = object.value(QStringLiteral("fontSize")).toInt(11);
+    m_tabWidth = object.value(QStringLiteral("tabWidth")).toInt(4);
+    m_useSpaces = object.value(QStringLiteral("useSpaces")).toBool(true);
+    m_wordWrap = object.value(QStringLiteral("wordWrap")).toBool(false);
+    m_interpreter = object.value(QStringLiteral("interpreter")).toString();
+    m_marketplaceIndex = object.value(QStringLiteral("marketplaceIndex")).toString();
+    m_recentProjects = [&object] {
+        QStringList list;
+        for (const QJsonValue &value : object.value(QStringLiteral("recent")).toArray())
+            list.append(value.toString());
+        return list;
+    }();
+    const QJsonObject languageOverrides = object.value(QStringLiteral("languages")).toObject();
+    for (auto it = languageOverrides.constBegin(); it != languageOverrides.constEnd(); ++it) {
+        const QJsonObject entry = it.value().toObject();
+        m_languageOverrides.insert(
+            it.key(), { entry.value(QStringLiteral("buildCommand")).toString(),
+                        entry.value(QStringLiteral("runCommand")).toString(),
+                        entry.value(QStringLiteral("lspServer")).toString() });
+    }
+
+    const QJsonObject interpreters = object.value(QStringLiteral("projectInterpreters")).toObject();
+    for (auto it = interpreters.constBegin(); it != interpreters.constEnd(); ++it)
+        m_projectInterpreters.insert(it.key(), it.value().toString());
+}
+
+void MainWindow::saveSettings()
+{
+    m_settings.save(QString::fromUtf8(QJsonDocument(settingsObject()).toJson(QJsonDocument::Compact)));
+}
+
+void MainWindow::createActions()
+{
+    // File
+    auto *newAction = new QAction(QStringLiteral("&New File"), this);
+    newAction->setShortcut(QKeySequence::New);
+    connect(newAction, &QAction::triggered, this, &MainWindow::newFile);
+
+    auto *openAction = new QAction(QStringLiteral("&Open File..."), this);
+    openAction->setShortcut(QKeySequence::Open);
+    connect(openAction, &QAction::triggered, this, &MainWindow::openFileDialog);
+
+    auto *openFolderAction = new QAction(QStringLiteral("Open &Folder..."), this);
+    openFolderAction->setShortcut(shortcut("Ctrl+Shift+O"));
+    connect(openFolderAction, &QAction::triggered, this, &MainWindow::openProjectDialog);
+
+    auto *saveAction = new QAction(QStringLiteral("&Save"), this);
+    saveAction->setShortcut(QKeySequence::Save);
+    connect(saveAction, &QAction::triggered, this, &MainWindow::saveCurrent);
+
+    auto *saveAsAction = new QAction(QStringLiteral("Save &As..."), this);
+    saveAsAction->setShortcut(QKeySequence::SaveAs);
+    connect(saveAsAction, &QAction::triggered, this, &MainWindow::saveCurrentAs);
+
+    auto *closeAction = new QAction(QStringLiteral("&Close Tab"), this);
+    closeAction->setShortcut(QKeySequence::Close);
+    connect(closeAction, &QAction::triggered, this, [this] {
+        if (currentEditor())
+            closeTab(m_tabs->currentIndex());
+    });
+
+    auto *quitAction = new QAction(QStringLiteral("&Quit"), this);
+    quitAction->setShortcut(QKeySequence::Quit);
+    connect(quitAction, &QAction::triggered, this, &QWidget::close);
+
+    m_recentMenu = new QMenu(QStringLiteral("Recent &Projects"), this);
+
+    // Edit
+    auto *undoAction = new QAction(QStringLiteral("&Undo"), this);
+    undoAction->setShortcut(QKeySequence::Undo);
+    connect(undoAction, &QAction::triggered, this, [this] {
+        if (auto *editor = currentEditor())
+            editor->undo();
+    });
+    auto *redoAction = new QAction(QStringLiteral("&Redo"), this);
+    redoAction->setShortcut(QKeySequence::Redo);
+    connect(redoAction, &QAction::triggered, this, [this] {
+        if (auto *editor = currentEditor())
+            editor->redo();
+    });
+    auto *cutAction = new QAction(QStringLiteral("Cu&t"), this);
+    cutAction->setShortcut(QKeySequence::Cut);
+    connect(cutAction, &QAction::triggered, this, [this] {
+        if (auto *editor = currentEditor())
+            editor->cut();
+    });
+    auto *copyAction = new QAction(QStringLiteral("&Copy"), this);
+    copyAction->setShortcut(QKeySequence::Copy);
+    connect(copyAction, &QAction::triggered, this, [this] {
+        if (auto *editor = currentEditor())
+            editor->copy();
+    });
+    auto *pasteAction = new QAction(QStringLiteral("&Paste"), this);
+    pasteAction->setShortcut(QKeySequence::Paste);
+    connect(pasteAction, &QAction::triggered, this, [this] {
+        if (auto *editor = currentEditor())
+            editor->paste();
+    });
+
+    auto *findAction = new QAction(QStringLiteral("&Find..."), this);
+    findAction->setShortcut(QKeySequence::Find);
+    connect(findAction, &QAction::triggered, this, [this] { focusFind(false); });
+
+    auto *replaceAction = new QAction(QStringLiteral("&Replace..."), this);
+    replaceAction->setShortcut(QKeySequence::Replace);
+    connect(replaceAction, &QAction::triggered, this, [this] { focusFind(true); });
+
+    auto *findInFilesAction = new QAction(QStringLiteral("Find in &Files..."), this);
+    findInFilesAction->setShortcut(shortcut("Ctrl+Shift+F"));
+    connect(findInFilesAction, &QAction::triggered, this, &MainWindow::findInProject);
+
+    auto *gotoAction = new QAction(QStringLiteral("&Go to Line..."), this);
+    gotoAction->setShortcut(shortcut("Ctrl+G"));
+    connect(gotoAction, &QAction::triggered, this, &MainWindow::goToLineDialog);
+
+    auto *commentAction = new QAction(QStringLiteral("Toggle &Comment"), this);
+    connect(commentAction, &QAction::triggered, this, [this] {
+        if (auto *editor = currentEditor())
+            editor->toggleComment();
+    });
+
+    m_foldAction = new QAction(QStringLiteral("Fold &All"), this);
+    m_foldAction->setShortcut(shortcut("Ctrl+Alt+["));
+    connect(m_foldAction, &QAction::triggered, this, [this] {
+        if (auto *editor = currentEditor())
+            editor->foldAll();
+    });
+    m_unfoldAction = new QAction(QStringLiteral("&Unfold All"), this);
+    m_unfoldAction->setShortcut(shortcut("Ctrl+Alt+]"));
+    connect(m_unfoldAction, &QAction::triggered, this, [this] {
+        if (auto *editor = currentEditor())
+            editor->unfoldAll();
+    });
+
+    auto *gotoDefAction = new QAction(QStringLiteral("Go to &Definition"), this);
+    gotoDefAction->setShortcut(shortcut("F12"));
+    connect(gotoDefAction, &QAction::triggered, this, &MainWindow::gotoDefinition);
+
+    auto *refsAction = new QAction(QStringLiteral("Find &References"), this);
+    refsAction->setShortcut(shortcut("Shift+F12"));
+    connect(refsAction, &QAction::triggered, this, &MainWindow::findReferences);
+
+    auto *renameAction = new QAction(QStringLiteral("&Rename Symbol..."), this);
+    renameAction->setShortcut(shortcut("F2"));
+    connect(renameAction, &QAction::triggered, this, &MainWindow::renameSymbol);
+
+    auto *completeAction = new QAction(QStringLiteral("Trigger &Completion"), this);
+    completeAction->setShortcut(shortcut("Ctrl+J"));
+    connect(completeAction, &QAction::triggered, this, [this] {
+        if (auto *editor = currentEditor())
+            editor->triggerCompletion();
+    });
+
+    // Run
+    m_runAction = new QAction(QStringLiteral("&Run File"), this);
+    m_runAction->setShortcut(shortcut("F5"));
+    connect(m_runAction, &QAction::triggered, this, &MainWindow::runFile);
+
+    m_stopAction = new QAction(QStringLiteral("&Stop"), this);
+    m_stopAction->setShortcut(shortcut("Shift+F5"));
+    m_stopAction->setEnabled(false);
+    connect(m_stopAction, &QAction::triggered, this, &MainWindow::stopProgram);
+
+    auto *runSelectionAction = new QAction(QStringLiteral("Run &Selection"), this);
+    m_runSelectionAction = runSelectionAction;
+    runSelectionAction->setShortcut(shortcut("Ctrl+Return"));
+    connect(runSelectionAction, &QAction::triggered, this, &MainWindow::runSelection);
+
+    auto *buildAction = new QAction(QStringLiteral("&Build"), this);
+    buildAction->setShortcut(shortcut("Ctrl+Shift+B"));
+    connect(buildAction, &QAction::triggered, this, [this] { buildFile(false); });
+
+    auto *buildRunAction = new QAction(QStringLiteral("Build and R&un"), this);
+    buildRunAction->setShortcut(shortcut("Ctrl+F5"));
+    connect(buildRunAction, &QAction::triggered, this, [this] { buildFile(true); });
+
+    auto *runArgsAction = new QAction(QStringLiteral("Run with &Arguments..."), this);
+    runArgsAction->setShortcut(shortcut("Ctrl+Shift+F5"));
+    connect(runArgsAction, &QAction::triggered, this, &MainWindow::runWithArguments);
+
+    m_terminalStartAction = new QAction(QStringLiteral("Start &Terminal"), this);
+    m_terminalStartAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+`")));
+    connect(m_terminalStartAction, &QAction::triggered, this, &MainWindow::startTerminal);
+
+    m_terminalStopAction = new QAction(QStringLiteral("Stop Terminal"), this);
+    m_terminalStopAction->setEnabled(false);
+    connect(m_terminalStopAction, &QAction::triggered, this, &MainWindow::stopConsole);
+
+    m_consoleStartAction = new QAction(QStringLiteral("Start Python &Console"), this);
+    m_consoleStartAction->setShortcut(shortcut("Ctrl+Shift+K"));
+    connect(m_consoleStartAction, &QAction::triggered, this, &MainWindow::startConsole);
+
+    m_consoleStopAction = new QAction(QStringLiteral("Stop Python Console"), this);
+    m_consoleStopAction->setEnabled(false);
+    connect(m_consoleStopAction, &QAction::triggered, this, &MainWindow::stopConsole);
+
+    auto *clearOutputAction = new QAction(QStringLiteral("&Clear Output"), this);
+    connect(clearOutputAction, &QAction::triggered, this, &MainWindow::clearOutput);
+
+    // Tools
+    auto *settingsAction = new QAction(QStringLiteral("Editor &Settings..."), this);
+    settingsAction->setShortcut(shortcut("Ctrl+,"));
+    connect(settingsAction, &QAction::triggered, this, &MainWindow::showEditorSettings);
+
+    auto *envAction = new QAction(QStringLiteral("Python &Environments..."), this);
+    envAction->setShortcut(shortcut("Ctrl+Alt+E"));
+    connect(envAction, &QAction::triggered, this, &MainWindow::showEnvironments);
+
+    auto *lintAction = new QAction(QStringLiteral("Ruff: &Lint Current File"), this);
+    m_lintAction = lintAction;
+    lintAction->setShortcut(shortcut("Ctrl+Shift+L"));
+    connect(lintAction, &QAction::triggered, this, &MainWindow::lintWithRuff);
+
+    auto *formatAction = new QAction(QStringLiteral("Ruff: &Format Current File"), this);
+    m_formatAction = formatAction;
+    connect(formatAction, &QAction::triggered, this, &MainWindow::formatWithRuff);
+
+    auto *typeCheckAction = new QAction(QStringLiteral("Pyright: &Type Check Current File"), this);
+    m_typeCheckAction = typeCheckAction;
+    connect(typeCheckAction, &QAction::triggered, this, &MainWindow::typeCheckWithPyright);
+
+    auto *projectAction = new QAction(QStringLiteral("Project &Settings..."), this);
+    connect(projectAction, &QAction::triggered, this, &MainWindow::showProjectSettings);
+
+    auto *closeProjectAction = new QAction(QStringLiteral("&Close Project"), this);
+    connect(closeProjectAction, &QAction::triggered, this, &MainWindow::closeProject);
+
+    auto *installLspAction =
+        new QAction(QStringLiteral("&Install LSP Server for Current Language"), this);
+    connect(installLspAction, &QAction::triggered, this, &MainWindow::installLspForCurrent);
+
+    auto *marketplaceAction = new QAction(QStringLiteral("Plugin &Marketplace..."), this);
+    connect(marketplaceAction, &QAction::triggered, this, &MainWindow::showMarketplace);
+
+    auto *pluginsAction = new QAction(QStringLiteral("Languages && &Plugins..."), this);
+    connect(pluginsAction, &QAction::triggered, this, &MainWindow::showPlugins);
+
+    m_themeMenu = new QMenu(QStringLiteral("&Theme"), this);
+
+    auto *wrapAction = new QAction(QStringLiteral("Word &Wrap"), this);
+    wrapAction->setCheckable(true);
+    wrapAction->setChecked(m_wordWrap);
+    connect(wrapAction, &QAction::toggled, this, [this](bool on) {
+        m_wordWrap = on;
+        applyEditorSettings();
+        saveSettings();
+    });
+
+    auto *paletteAction = new QAction(QStringLiteral("Command &Palette..."), this);
+    paletteAction->setShortcut(shortcut("Ctrl+Shift+P"));
+    connect(paletteAction, &QAction::triggered, this, &MainWindow::showCommandPalette);
+
+    auto *explorerAction = new QAction(QStringLiteral("Toggle &Explorer"), this);
+    explorerAction->setShortcut(shortcut("Ctrl+B"));
+    connect(explorerAction, &QAction::triggered, this, [this] {
+        if (auto *dock = findChild<QDockWidget *>(QStringLiteral("ExplorerDock")))
+            dock->setVisible(!dock->isVisible());
+    });
+
+    auto *panelAction = new QAction(QStringLiteral("Toggle &Panel"), this);
+    panelAction->setShortcut(shortcut("Ctrl+Shift+J"));
+    connect(panelAction, &QAction::triggered, this, [this] {
+        if (auto *dock = findChild<QDockWidget *>(QStringLiteral("PanelDock")))
+            dock->setVisible(!dock->isVisible());
+    });
+
+    auto *aboutAction = new QAction(QStringLiteral("&About Fast IDE"), this);
+    connect(aboutAction, &QAction::triggered, this, &MainWindow::showAbout);
+
+    // Menus
+    QMenu *fileMenu = menuBar()->addMenu(QStringLiteral("&File"));
+    fileMenu->addAction(newAction);
+    fileMenu->addAction(openAction);
+    fileMenu->addAction(openFolderAction);
+    fileMenu->addSeparator();
+    fileMenu->addAction(saveAction);
+    fileMenu->addAction(saveAsAction);
+    fileMenu->addAction(closeAction);
+    fileMenu->addMenu(m_recentMenu);
+    fileMenu->addSeparator();
+    fileMenu->addAction(projectAction);
+    fileMenu->addAction(closeProjectAction);
+    fileMenu->addSeparator();
+    fileMenu->addAction(quitAction);
+
+    QMenu *editMenu = menuBar()->addMenu(QStringLiteral("&Edit"));
+    editMenu->addAction(undoAction);
+    editMenu->addAction(redoAction);
+    editMenu->addSeparator();
+    editMenu->addAction(cutAction);
+    editMenu->addAction(copyAction);
+    editMenu->addAction(pasteAction);
+    editMenu->addSeparator();
+    editMenu->addAction(findAction);
+    editMenu->addAction(replaceAction);
+    editMenu->addAction(findInFilesAction);
+    editMenu->addAction(gotoAction);
+    editMenu->addSeparator();
+    editMenu->addAction(commentAction);
+    editMenu->addAction(m_foldAction);
+    editMenu->addAction(m_unfoldAction);
+    editMenu->addAction(completeAction);
+    editMenu->addSeparator();
+    editMenu->addAction(gotoDefAction);
+    editMenu->addAction(refsAction);
+    editMenu->addAction(renameAction);
+
+    QMenu *runMenu = menuBar()->addMenu(QStringLiteral("&Run"));
+    runMenu->addAction(m_runAction);
+    runMenu->addAction(buildAction);
+    runMenu->addAction(buildRunAction);
+    runMenu->addAction(runSelectionAction);
+    runMenu->addAction(runArgsAction);
+    runMenu->addAction(m_stopAction);
+    runMenu->addSeparator();
+    runMenu->addAction(m_terminalStartAction);
+    runMenu->addAction(m_terminalStopAction);
+    runMenu->addAction(m_consoleStartAction);
+    runMenu->addAction(m_consoleStopAction);
+    runMenu->addAction(clearOutputAction);
+
+    QMenu *viewMenu = menuBar()->addMenu(QStringLiteral("&View"));
+    viewMenu->addAction(paletteAction);
+    viewMenu->addSeparator();
+    viewMenu->addAction(explorerAction);
+    viewMenu->addAction(panelAction);
+    viewMenu->addAction(wrapAction);
+    viewMenu->addMenu(m_themeMenu);
+    viewMenu->addAction(settingsAction);
+
+    QMenu *toolsMenu = menuBar()->addMenu(QStringLiteral("&Tools"));
+    toolsMenu->addAction(lintAction);
+    toolsMenu->addAction(formatAction);
+    toolsMenu->addAction(typeCheckAction);
+    toolsMenu->addSeparator();
+    toolsMenu->addAction(envAction);
+    toolsMenu->addAction(projectAction);
+    toolsMenu->addAction(installLspAction);
+    toolsMenu->addAction(marketplaceAction);
+    toolsMenu->addAction(pluginsAction);
+
+    QMenu *helpMenu = menuBar()->addMenu(QStringLiteral("&Help"));
+    helpMenu->addAction(aboutAction);
+}
+
+void MainWindow::createMenus()
+{
+    updateRecentMenu();
+}
+
+void MainWindow::createToolBar()
+{
+    auto *toolBar = addToolBar(QStringLiteral("Main"));
+    toolBar->setObjectName(QStringLiteral("MainToolBar"));
+    toolBar->setMovable(false);
+    toolBar->setIconSize(QSize(16, 16));
+    toolBar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+
+    auto addAction = [toolBar, this](const QString &text, const QIcon &icon, auto slot) {
+        auto *action = new QAction(icon, text, toolBar);
+        connect(action, &QAction::triggered, this, slot);
+        toolBar->addAction(action);
+    };
+    addAction(QStringLiteral("New"), Icons::get({ QStringLiteral("document-new") }, QStyle::SP_FileIcon),
+              &MainWindow::newFile);
+    addAction(QStringLiteral("Open"), Icons::get({ QStringLiteral("document-open") }, QStyle::SP_DirOpenIcon),
+              &MainWindow::openFileDialog);
+    addAction(QStringLiteral("Save"), Icons::get({ QStringLiteral("document-save") }, QStyle::SP_DialogSaveButton),
+              &MainWindow::saveCurrent);
+    toolBar->addSeparator();
+    addAction(QStringLiteral("Run"), Icons::get({ QStringLiteral("media-playback-start") }, QStyle::SP_MediaPlay),
+              &MainWindow::runFile);
+    addAction(QStringLiteral("Build"),
+              Icons::get({ QStringLiteral("applications-engineering") }, QStyle::SP_DialogApplyButton),
+              [this] { buildFile(false); });
+    addAction(QStringLiteral("Stop"), Icons::get({ QStringLiteral("media-playback-stop") }, QStyle::SP_MediaStop),
+              &MainWindow::stopProgram);
+    toolBar->addSeparator();
+    addAction(QStringLiteral("Find"), Icons::get({ QStringLiteral("edit-find") }, QStyle::SP_FileDialogContentsView),
+              [this] { focusFind(false); });
+    addAction(QStringLiteral("Lint"),
+              Icons::get({ QStringLiteral("tools-check-spelling"), QStringLiteral("emblem-important") },
+                         QStyle::SP_DialogApplyButton),
+              &MainWindow::lintWithRuff);
+}
+
+void MainWindow::openPath(const QString &path)
+{
+    const QFileInfo info(path);
+    if (info.isDir()) {
+        setProject(info.absoluteFilePath());
+    } else if (info.isFile()) {
+        if (m_projectRoot.isEmpty() || !info.absoluteFilePath().startsWith(m_projectRoot))
+            setProject(info.absolutePath());
+        openFile(info.absoluteFilePath());
+    }
+}
+
+void MainWindow::createExplorer()
+{
+    m_fsModel = new QFileSystemModel(this);
+    m_fsModel->setRootPath(QDir::homePath());
+    m_fsModel->setFilter(QDir::AllEntries | QDir::NoDotAndDotDot);
+
+    m_tree = new QTreeView(this);
+    m_tree->setObjectName(QStringLiteral("ExplorerTree"));
+    m_tree->setModel(m_fsModel);
+    m_tree->setHeaderHidden(true);
+    for (int column = 1; column < m_fsModel->columnCount(); ++column)
+        m_tree->hideColumn(column);
+    m_tree->setRootIndex(m_fsModel->index(QDir::homePath()));
+    m_tree->setAnimated(true);
+    m_tree->setIndentation(14);
+    m_tree->setContextMenuPolicy(Qt::CustomContextMenu);
+
+    connect(m_tree, &QTreeView::doubleClicked, this, [this](const QModelIndex &index) {
+        const QFileInfo info = m_fsModel->fileInfo(index);
+        if (info.isDir()) {
+            m_tree->setExpanded(index, !m_tree->isExpanded(index));
+        } else if (info.isFile()) {
+            openFile(info.absoluteFilePath());
+        }
+    });
+
+    connect(m_tree, &QTreeView::customContextMenuRequested, this, [this](const QPoint &position) {
+        const QModelIndex index = m_tree->indexAt(position);
+        QFileInfo info = index.isValid() ? m_fsModel->fileInfo(index) : QFileInfo(m_projectRoot);
+        const QString baseDir = info.isDir() ? info.absoluteFilePath() : info.absolutePath();
+
+        QMenu menu(this);
+        QAction *open = menu.addAction(Icons::get({ QStringLiteral("document-open") }, QStyle::SP_DialogOpenButton),
+                                       QStringLiteral("Open"));
+        open->setEnabled(index.isValid() && info.isFile());
+        QAction *newFile = menu.addAction(Icons::get({ QStringLiteral("document-new") }, QStyle::SP_FileIcon),
+                                          QStringLiteral("New File..."));
+        QAction *newFolder = menu.addAction(Icons::get({ QStringLiteral("folder-new") }, QStyle::SP_DirIcon),
+                                            QStringLiteral("New Folder..."));
+        menu.addSeparator();
+        QAction *rename = menu.addAction(Icons::get({ QStringLiteral("edit-rename") }, QStyle::SP_FileDialogDetailedView),
+                                         QStringLiteral("Rename..."));
+        rename->setEnabled(index.isValid());
+        QAction *remove = menu.addAction(Icons::get({ QStringLiteral("edit-delete") }, QStyle::SP_TrashIcon),
+                                         QStringLiteral("Delete"));
+        remove->setEnabled(index.isValid());
+        menu.addSeparator();
+        QAction *terminal = menu.addAction(
+            Icons::get({ QStringLiteral("utilities-terminal") }, QStyle::SP_ComputerIcon),
+            QStringLiteral("Open Terminal Here"));
+        terminal->setEnabled(index.isValid() || !m_projectRoot.isEmpty());
+
+        QAction *chosen = menu.exec(m_tree->viewport()->mapToGlobal(position));
+        if (!chosen)
+            return;
+        if (chosen == open) {
+            openFile(info.absoluteFilePath());
+            return;
+        }
+        if (chosen == terminal) {
+            startTerminalIn(baseDir);
+            return;
+        }
+        if (chosen == newFile) {
+            bool ok = false;
+            const QString name = QInputDialog::getText(this, QStringLiteral("New File"),
+                                                       QStringLiteral("File name:"), QLineEdit::Normal,
+                                                       QStringLiteral("script.py"), &ok);
+            if (ok && !name.trimmed().isEmpty()) {
+                const QString path = baseDir + QLatin1Char('/') + name.trimmed();
+                const QString error = m_workspace.create_file(path);
+                if (!error.isEmpty()) {
+                    QMessageBox::warning(this, QStringLiteral("New File"), error);
+                } else if (path.endsWith(QStringLiteral(".py"))) {
+                    openFile(path);
+                }
+            }
+            return;
+        }
+        if (chosen == newFolder) {
+            bool ok = false;
+            const QString name = QInputDialog::getText(this, QStringLiteral("New Folder"),
+                                                       QStringLiteral("Folder name:"), QLineEdit::Normal,
+                                                       QStringLiteral("package"), &ok);
+            if (ok && !name.trimmed().isEmpty()) {
+                const QString error = m_workspace.create_dir(baseDir + QLatin1Char('/') + name.trimmed());
+                if (!error.isEmpty())
+                    QMessageBox::warning(this, QStringLiteral("New Folder"), error);
+            }
+            return;
+        }
+        if (chosen == rename) {
+            bool ok = false;
+            const QString name = QInputDialog::getText(this, QStringLiteral("Rename"),
+                                                       QStringLiteral("New name:"), QLineEdit::Normal,
+                                                       info.fileName(), &ok);
+            if (ok && !name.trimmed().isEmpty()) {
+                const QString error = m_workspace.rename_path(info.absoluteFilePath(),
+                                                             info.absolutePath() + QLatin1Char('/')
+                                                                 + name.trimmed());
+                if (!error.isEmpty())
+                    QMessageBox::warning(this, QStringLiteral("Rename"), error);
+            }
+            return;
+        }
+        if (chosen == remove) {
+            if (QMessageBox::question(this, QStringLiteral("Delete"),
+                                      QStringLiteral("Delete %1?").arg(info.fileName()))
+                == QMessageBox::Yes) {
+                const QString error = m_workspace.delete_path(info.absoluteFilePath());
+                if (!error.isEmpty())
+                    QMessageBox::warning(this, QStringLiteral("Delete"), error);
+            }
+        }
+    });
+
+    auto *dock = new QDockWidget(QStringLiteral("Explorer"), this);
+    dock->setObjectName(QStringLiteral("ExplorerDock"));
+    dock->setWindowIcon(Icons::get({ QStringLiteral("folder") }, QStyle::SP_DirIcon));
+    dock->setWidget(m_tree);
+    dock->setMinimumWidth(180);
+    addDockWidget(Qt::LeftDockWidgetArea, dock);
+}
+
+void MainWindow::createBottomPanel()
+{
+    auto *outputPage = new QWidget(this);
+    auto *outputLayout = new QVBoxLayout(outputPage);
+    outputLayout->setContentsMargins(0, 0, 0, 0);
+    m_output = new QPlainTextEdit(outputPage);
+    m_output->setReadOnly(true);
+    m_output->setPlaceholderText(QStringLiteral("Program output appears here."));
+    QFont mono(Theme::monoFontFamily());
+    mono.setPointSize(10);
+    m_output->setFont(mono);
+    outputLayout->addWidget(m_output);
+    m_outputPage = outputPage;
+
+    auto *problemsPage = new QWidget(this);
+    auto *problemsLayout = new QVBoxLayout(problemsPage);
+    problemsLayout->setContentsMargins(0, 0, 0, 0);
+    m_problems = new QPlainTextEdit(problemsPage);
+    m_problems->setReadOnly(true);
+    m_problems->setFont(mono);
+    m_problems->setPlaceholderText(QStringLiteral("Ruff, Pyright and project search results."));
+    problemsLayout->addWidget(m_problems);
+    m_problemsPage = problemsPage;
+
+    auto *consolePage = new QWidget(this);
+    auto *consoleLayout = new QVBoxLayout(consolePage);
+    consoleLayout->setContentsMargins(0, 0, 0, 0);
+    m_console = new QPlainTextEdit(consolePage);
+    m_console->setReadOnly(true);
+    m_console->setFont(mono);
+    m_console->setPlaceholderText(QStringLiteral("Start a terminal (Ctrl+`) or the Python console (Ctrl+Shift+K)."));
+    consoleLayout->addWidget(m_console, 1);
+    auto *inputRow = new QHBoxLayout;
+    m_consolePrompt = new QLabel(QStringLiteral("$"), consolePage);
+    auto *prompt = m_consolePrompt;
+    prompt->setFont(mono);
+    m_consoleInput = new QLineEdit(consolePage);
+    m_consoleInput->setFont(mono);
+    m_consoleInput->setPlaceholderText(QStringLiteral("Shell command, Enter to run"));
+    inputRow->addWidget(prompt);
+    inputRow->addWidget(m_consoleInput, 1);
+    consoleLayout->addLayout(inputRow);
+    connect(m_consoleInput, &QLineEdit::returnPressed, this, &MainWindow::sendConsoleLine);
+    m_consolePage = consolePage;
+
+    m_bottom = new QTabWidget(this);
+    m_bottom->setDocumentMode(true);
+    m_bottom->addTab(m_outputPage, Icons::get({ QStringLiteral("utilities-terminal") },
+                                              QStyle::SP_FileDialogDetailedView),
+                     QStringLiteral("Output"));
+    m_bottom->addTab(m_problemsPage, Icons::get({ QStringLiteral("dialog-warning") },
+                                                QStyle::SP_MessageBoxWarning),
+                     QStringLiteral("Problems"));
+    m_bottom->addTab(m_consolePage, Icons::get({ QStringLiteral("applications-development") },
+                                               QStyle::SP_ComputerIcon),
+                     QStringLiteral("Terminal"));
+
+    auto *dock = new QDockWidget(QStringLiteral("Panel"), this);
+    dock->setObjectName(QStringLiteral("PanelDock"));
+    dock->setWidget(m_bottom);
+    dock->setMinimumHeight(120);
+    addDockWidget(Qt::BottomDockWidgetArea, dock);
+}
+
+void MainWindow::createStatusBar()
+{
+    m_positionLabel = new QLabel(QStringLiteral("Ln 1, Col 1"), this);
+    m_stateLabel = new QLabel(QStringLiteral("Ready"), this);
+    m_interpreterLabel = new QLabel(QStringLiteral("no interpreter"), this);
+    m_interpreterLabel->setToolTip(QStringLiteral("Click to choose a Python environment"));
+    m_interpreterLabel->setCursor(Qt::PointingHandCursor);
+
+    statusBar()->addWidget(m_positionLabel);
+    statusBar()->addWidget(m_stateLabel);
+    statusBar()->addPermanentWidget(m_interpreterLabel);
+
+    connect(m_interpreterLabel, &QLabel::linkActivated, this, &MainWindow::showEnvironments);
+
+    m_statusTimer = new QTimer(this);
+    m_statusTimer->setSingleShot(true);
+    connect(m_statusTimer, &QTimer::timeout, this, [this] {
+        m_stateLabel->setText(m_running ? QStringLiteral("Running...") : QStringLiteral("Ready"));
+    });
+}
+
+void MainWindow::showStatus(const QString &text, int ms)
+{
+    // Status bar temporary messages overlap the permanent labels, so reuse one.
+    if (!m_stateLabel)
+        return;
+    m_stateLabel->setText(text);
+    m_statusTimer->start(ms);
+}
+
+void MainWindow::createFindBar()
+{
+    m_findBar = new QToolBar(QStringLiteral("Find"), this);
+    m_findBar->setObjectName(QStringLiteral("FindToolBar"));
+    m_findBar->setMovable(false);
+    addToolBar(Qt::TopToolBarArea, m_findBar);
+    m_findBar->hide();
+
+    m_findEdit = new QLineEdit(this);
+    m_findEdit->setPlaceholderText(QStringLiteral("Find"));
+    m_findEdit->setMinimumWidth(220);
+    m_findBar->addWidget(m_findEdit);
+
+    m_caseCheck = new QCheckBox(QStringLiteral("Aa"), this);
+    m_caseCheck->setToolTip(QStringLiteral("Match case"));
+    m_findBar->addWidget(m_caseCheck);
+
+    m_wordCheck = new QCheckBox(QStringLiteral("Word"), this);
+    m_wordCheck->setToolTip(QStringLiteral("Whole words only"));
+    m_findBar->addWidget(m_wordCheck);
+
+    m_findPreviousAction = m_findBar->addAction(
+        Icons::get({ QStringLiteral("go-previous"), QStringLiteral("go-up") }, QStyle::SP_ArrowBack),
+        QStringLiteral("Previous"));
+    m_findNextAction = m_findBar->addAction(
+        Icons::get({ QStringLiteral("go-next"), QStringLiteral("go-down") }, QStyle::SP_ArrowForward),
+        QStringLiteral("Next"));
+
+    m_replaceEdit = new QLineEdit(this);
+    m_replaceEdit->setPlaceholderText(QStringLiteral("Replace with"));
+    m_replaceEdit->setMinimumWidth(180);
+    m_findBar->addWidget(m_replaceEdit);
+    m_replaceAction = m_findBar->addAction(QStringLiteral("Replace"));
+    m_replaceAllAction = m_findBar->addAction(QStringLiteral("Replace All"));
+
+    QAction *closeAction = m_findBar->addAction(QStringLiteral("\u2715"));
+    closeAction->setToolTip(QStringLiteral("Close (Esc)"));
+    auto *escapeAction = new QAction(this);
+    escapeAction->setShortcut(Qt::Key_Escape);
+    escapeAction->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    m_findBar->addAction(escapeAction);
+    connect(escapeAction, &QAction::triggered, this, [this] { m_findBar->hide(); });
+    connect(closeAction, &QAction::triggered, this, [this] { m_findBar->hide(); });
+
+    connect(m_findEdit, &QLineEdit::returnPressed, this, [this] { performFind(false); });
+    connect(m_findEdit, &QLineEdit::textChanged, this, &MainWindow::updateFindBar);
+    connect(m_caseCheck, &QCheckBox::toggled, this, &MainWindow::updateFindBar);
+    connect(m_wordCheck, &QCheckBox::toggled, this, &MainWindow::updateFindBar);
+    connect(m_findNextAction, &QAction::triggered, this, [this] { performFind(false); });
+    connect(m_findPreviousAction, &QAction::triggered, this, [this] { performFind(true); });
+    connect(m_replaceAction, &QAction::triggered, this, &MainWindow::replaceOne);
+    connect(m_replaceAllAction, &QAction::triggered, this, &MainWindow::replaceAllOccurrences);
+}
+
+CodeEditor *MainWindow::currentEditor() const
+{
+    return qobject_cast<CodeEditor *>(m_tabs->currentWidget());
+}
+
+CodeEditor *MainWindow::editorForPath(const QString &path) const
+{
+    const QString canonical = QFileInfo(path).canonicalFilePath();
+    for (int index = 0; index < m_tabs->count(); ++index) {
+        auto *editor = qobject_cast<CodeEditor *>(m_tabs->widget(index));
+        if (editor && !editor->fileName().isEmpty()
+            && QFileInfo(editor->fileName()).canonicalFilePath() == canonical)
+            return editor;
+    }
+    return nullptr;
+}
+
+CodeEditor *MainWindow::createEditor(const QString &path, const QString &text)
+{
+    auto *editor = new CodeEditor(Theme::editorColors(currentTheme()));
+    if (const LanguageSpec *language = Languages::forFile(m_languages, path))
+        editor->setLanguage(*language);
+    else if (const LanguageSpec *preferred = Languages::byId(m_languages, m_projectLanguage))
+        editor->setLanguage(*preferred);
+    else if (const LanguageSpec *python = Languages::byId(m_languages, QStringLiteral("python")))
+        editor->setLanguage(*python);
+    editor->setTabWidth(m_tabWidth);
+    editor->setUseSpaces(m_useSpaces);
+    editor->setEditorFont(m_fontFamily, m_fontSize);
+    editor->applyWordWrap(m_wordWrap);
+    if (!path.isEmpty())
+        editor->setFileName(path);
+    editor->setPlainText(text);
+    editor->document()->setModified(false);
+
+    connect(editor, &QPlainTextEdit::modificationChanged, this, &MainWindow::updateTabTitles);
+    connect(editor, &CodeEditor::fileNameChanged, this, &MainWindow::updateTabTitles);
+    connect(editor, &CodeEditor::cursorMoved, this, &MainWindow::updatePositionLabel);
+    connect(editor, &QPlainTextEdit::textChanged, this, [this, editor] {
+        if (m_lspRunning) {
+            m_syncEditor = editor;
+            m_syncTimer->start();
+        }
+    });
+    connect(editor, &CodeEditor::hoverRequested, this, [this, editor](int line, int column) {
+        if (!m_lspRunning)
+            return;
+        m_hoverEditor = editor;
+        m_hoverLine = line;
+        m_hoverColumn = column;
+        m_hoverTimer->start();
+    });
+
+    const int index = m_tabs->addTab(editor, editor->displayName());
+    m_tabs->setCurrentIndex(index);
+    ensureLspServer();
+    editor->setFocus();
+    updateTabTitles();
+    updateWindowTitle();
+    return editor;
+}
+
+void MainWindow::updateTabTitles()
+{
+    for (int index = 0; index < m_tabs->count(); ++index) {
+        auto *editor = qobject_cast<CodeEditor *>(m_tabs->widget(index));
+        if (!editor)
+            continue;
+        const bool modified = editor->document()->isModified();
+        m_tabs->setTabText(index, editor->displayName() + (modified ? QStringLiteral(" *") : QString()));
+        m_tabs->setTabIcon(index, Icons::fileType(editor->fileName()));
+        m_tabs->setTabToolTip(index, editor->fileName().isEmpty()
+                                         ? QStringLiteral("Unsaved file")
+                                         : displayPath(editor->fileName()));
+    }
+}
+
+void MainWindow::updateWindowTitle()
+{
+    CodeEditor *editor = currentEditor();
+    const QString name = editor ? editor->displayName() : QStringLiteral("Fast IDE");
+    QString title = QStringLiteral("%1 \u2014 Fast IDE").arg(name);
+    if (!m_projectRoot.isEmpty())
+        title += QStringLiteral(" [%1]").arg(QFileInfo(m_projectRoot).fileName());
+    setWindowTitle(title);
+}
+
+void MainWindow::updatePositionLabel(int line, int column)
+{
+    if (m_positionLabel)
+        m_positionLabel->setText(QStringLiteral("Ln %1, Col %2").arg(line).arg(column));
+}
+
+void MainWindow::updateInterpreterLabel()
+{
+    if (!m_interpreterLabel)
+        return;
+    const QString interpreter = activeInterpreter();
+    m_interpreterLabel->setText(interpreter.isEmpty()
+                                    ? QStringLiteral("<a href=\"#\">no interpreter</a>")
+                                    : QStringLiteral("<a href=\"#\">%1</a>").arg(QFileInfo(interpreter).fileName()));
+    m_interpreterLabel->setTextFormat(Qt::RichText);
+    m_interpreterLabel->setToolTip(interpreter);
+}
+
+QStringList MainWindow::knownInterpreters() const
+{
+    return m_environment.detect(m_projectRoot).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+}
+
+QString MainWindow::activeInterpreter() const
+{
+    if (!m_interpreter.isEmpty())
+        return m_interpreter;
+    const QStringList list = knownInterpreters();
+    return list.isEmpty() ? QStringLiteral("python3") : list.first();
+}
+
+QString MainWindow::projectCwd() const
+{
+    if (!m_projectRoot.isEmpty())
+        return m_projectRoot;
+    if (CodeEditor *editor = currentEditor()) {
+        if (!editor->fileName().isEmpty())
+            return QFileInfo(editor->fileName()).absolutePath();
+    }
+    return QDir::homePath();
+}
+
+void MainWindow::newFile() { createEditor(); }
+
+void MainWindow::openFileDialog()
+{
+    const QString path = QFileDialog::getOpenFileName(
+        this, QStringLiteral("Open File"), projectCwd(),
+        QStringLiteral("Python Files (*.py);;All Files (*)"));
+    if (!path.isEmpty())
+        openFile(path);
+}
+
+bool MainWindow::openFile(const QString &path)
+{
+    if (auto *existing = editorForPath(path)) {
+        m_tabs->setCurrentWidget(existing);
+        return true;
+    }
+    if (!m_workspace.path_exists(path)) {
+        QMessageBox::warning(this, QStringLiteral("Open File"),
+                             QStringLiteral("Cannot open %1").arg(displayPath(path)));
+        return false;
+    }
+    const QString text = m_workspace.read_file(path);
+    createEditor(path, text);
+    return true;
+}
+
+void MainWindow::openProjectDialog()
+{
+    const QString directory =
+        QFileDialog::getExistingDirectory(this, QStringLiteral("Open Folder"), projectCwd());
+    if (!directory.isEmpty())
+        setProject(directory);
+}
+
+void MainWindow::setProject(const QString &root)
+{
+    m_projectRoot = QDir::cleanPath(root);
+    m_fsModel->setRootPath(m_projectRoot);
+    m_tree->setRootIndex(m_fsModel->index(m_projectRoot));
+    addRecentProject(m_projectRoot);
+
+    const QString remembered = m_projectInterpreters.value(m_projectRoot);
+    if (!remembered.isEmpty())
+        m_interpreter = remembered;
+
+    loadProjectConfig();
+    refreshLanguages();
+    refreshThemes();
+    applyTheme();
+    updateInterpreterLabel();
+    updateWindowTitle();
+    showStatus(QStringLiteral("Project: %1").arg(displayPath(m_projectRoot)), 4000);
+}
+
+void MainWindow::addRecentProject(const QString &root)
+{
+    m_recentProjects.removeAll(root);
+    m_recentProjects.prepend(root);
+    while (m_recentProjects.size() > 12)
+        m_recentProjects.removeLast();
+    updateRecentMenu();
+    saveSettings();
+}
+
+void MainWindow::updateRecentMenu()
+{
+    m_recentMenu->clear();
+    for (const QString &path : m_recentProjects) {
+        QAction *action = m_recentMenu->addAction(Icons::fileType(path), displayPath(path));
+        connect(action, &QAction::triggered, this, [this, path] { setProject(path); });
+    }
+    if (m_recentProjects.isEmpty()) {
+        QAction *empty = m_recentMenu->addAction(QStringLiteral("No recent projects"));
+        empty->setEnabled(false);
+    }
+}
+
+void MainWindow::saveCurrent()
+{
+    CodeEditor *editor = currentEditor();
+    if (!editor)
+        return;
+    if (editor->fileName().isEmpty()) {
+        saveCurrentAs();
+        return;
+    }
+    saveEditor(editor, editor->fileName());
+}
+
+bool MainWindow::saveCurrentAs()
+{
+    CodeEditor *editor = currentEditor();
+    if (!editor)
+        return false;
+    QString suggested = editor->fileName();
+    if (suggested.isEmpty())
+        suggested = projectCwd() + QStringLiteral("/") + editor->displayName();
+    const QString path = QFileDialog::getSaveFileName(
+        this, QStringLiteral("Save File"), suggested,
+        QStringLiteral("Python Files (*.py);;All Files (*)"));
+    if (path.isEmpty())
+        return false;
+    return saveEditor(editor, path);
+}
+
+bool MainWindow::saveEditor(CodeEditor *editor, const QString &path)
+{
+    const QString error = m_workspace.write_file(path, editor->toPlainText());
+    if (!error.isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("Save File"), error);
+        return false;
+    }
+    editor->setFileName(path);
+    editor->document()->setModified(false);
+    updateTabTitles();
+    updateWindowTitle();
+    showStatus(QStringLiteral("Saved %1").arg(displayPath(path)), 3000);
+    return true;
+}
+
+bool MainWindow::maybeClose(CodeEditor *editor)
+{
+    if (!editor->document()->isModified())
+        return true;
+    m_tabs->setCurrentWidget(editor);
+    const auto reply = QMessageBox::question(
+        this, QStringLiteral("Unsaved Changes"),
+        QStringLiteral("%1 has unsaved changes. Save before closing?").arg(editor->displayName()),
+        QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
+    if (reply == QMessageBox::Cancel)
+        return false;
+    if (reply == QMessageBox::Save) {
+        if (editor->fileName().isEmpty())
+            return saveCurrentAs() && !editor->document()->isModified();
+        return saveEditor(editor, editor->fileName());
+    }
+    return true;
+}
+
+void MainWindow::closeTab(int index)
+{
+    auto *editor = qobject_cast<CodeEditor *>(m_tabs->widget(index));
+    if (!editor)
+        return;
+    if (!maybeClose(editor))
+        return;
+    if (m_lspRunning && !editor->fileName().isEmpty()) {
+        m_lsp.close_file(editor->fileName());
+        m_lspOpenDocs.remove(editor->fileName());
+    }
+    if (m_diagnostics.remove(editor->fileName()) > 0)
+        renderProblems();
+    m_tabs->removeTab(index);
+    editor->deleteLater();
+    if (m_tabs->count() == 0)
+        updateWindowTitle();
+}
+
+bool MainWindow::closeAll()
+{
+    while (m_tabs->count() > 0) {
+        auto *editor = qobject_cast<CodeEditor *>(m_tabs->widget(0));
+        if (!editor)
+            break;
+        if (!maybeClose(editor))
+            return false;
+        m_tabs->removeTab(0);
+        editor->deleteLater();
+    }
+    return true;
+}
+
+void MainWindow::closeEvent(QCloseEvent *event)
+{
+    if (!closeAll()) {
+        event->ignore();
+        return;
+    }
+    QSettings windowState(QStringLiteral("fast-ide"), QStringLiteral("fast-ide"));
+    windowState.setValue(QStringLiteral("geometry"), saveGeometry());
+    windowState.setValue(QStringLiteral("windowState"), saveState());
+    saveSettings();
+    event->accept();
+}
+
+void MainWindow::appendOutput(const QString &text, bool error)
+{
+    QTextCursor cursor(m_output->document());
+    cursor.movePosition(QTextCursor::End);
+    QTextCharFormat format;
+    format.setForeground(QColor(error ? (m_dark ? QStringLiteral("#f48771") : QStringLiteral("#b00020"))
+                                      : (m_dark ? QStringLiteral("#d4d4d4") : QStringLiteral("#1f1f1f"))));
+    cursor.insertText(text, format);
+    m_output->verticalScrollBar()->setValue(m_output->verticalScrollBar()->maximum());
+}
+
+void MainWindow::clearOutput() { m_output->clear(); }
+
+void MainWindow::setRunning(bool running)
+{
+    m_running = running;
+    m_runAction->setEnabled(!running);
+    m_stopAction->setEnabled(running);
+    if (m_stateLabel)
+        m_stateLabel->setText(running ? QStringLiteral("Running...") : QStringLiteral("Ready"));
+}
+
+void MainWindow::runFile()
+{
+    CodeEditor *editor = currentEditor();
+    if (!editor)
+        return;
+    const LanguageSpec *language = currentLanguage();
+    if (language && language->id != QLatin1String("python")) {
+        buildFile(true);
+        return;
+    }
+    if (editor->document()->isModified() || editor->fileName().isEmpty()) {
+        if (editor->fileName().isEmpty()) {
+            if (!saveCurrentAs())
+                return;
+        } else if (!saveEditor(editor, editor->fileName())) {
+            return;
+        }
+    }
+    const QString path = editor->fileName();
+    if (path.isEmpty())
+        return;
+
+    const QString interpreter = activeInterpreter();
+    if (interpreter.isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("Run"),
+                             QStringLiteral("No Python interpreter selected."));
+        return;
+    }
+    const QString runArguments = effectiveRunArguments();
+    const QStringList arguments = QProcess::splitCommand(runArguments);
+    m_bottom->setCurrentWidget(m_outputPage);
+    appendOutput(QStringLiteral("\u25B6 %1 %2 %3\n").arg(interpreter, displayPath(path), runArguments),
+                 false);
+    m_runner.run(interpreter, path, arguments.join(QLatin1Char('\n')), projectCwd());
+    setRunning(true);
+}
+
+void MainWindow::runSelection()
+{
+    CodeEditor *editor = currentEditor();
+    if (!editor)
+        return;
+    const QString code = editor->textCursor().selectedText().replace(QChar(0x2029), QLatin1Char('\n'));
+    if (code.trimmed().isEmpty()) {
+        showStatus(QStringLiteral("Select some code to run it"), 3000);
+        return;
+    }
+    if (!isPythonContext()) {
+        showStatus(QStringLiteral("Run Selection works with Python files"), 3000);
+        return;
+    }
+    m_bottom->setCurrentWidget(m_outputPage);
+    appendOutput(QStringLiteral("\u25B6 running selection\n"), false);
+    m_runner.run_snippet(activeInterpreter(), code, projectCwd());
+    setRunning(true);
+}
+
+void MainWindow::runWithArguments()
+{
+    bool ok = false;
+    const QString arguments = QInputDialog::getText(this, QStringLiteral("Run with Arguments"),
+                                                    QStringLiteral("Arguments:"), QLineEdit::Normal,
+                                                    m_runArguments, &ok);
+    if (!ok)
+        return;
+    m_runArguments = arguments;
+    if (!m_projectRoot.isEmpty()) {
+        m_projectRunArguments = arguments;
+        saveProjectConfig();
+    }
+    runFile();
+}
+
+void MainWindow::stopProgram()
+{
+    m_runner.stop();
+    appendOutput(QStringLiteral("\n[stopped by user]\n"), true);
+    setRunning(false);
+}
+
+bool MainWindow::isPythonContext() const
+{
+    const LanguageSpec *language = currentLanguage();
+    return !language || language->id == QLatin1String("python");
+}
+
+void MainWindow::startTerminal() { startTerminalIn(projectCwd()); }
+
+void MainWindow::startTerminalIn(const QString &directory)
+{
+    if (m_terminalIsPython) {
+        m_runner.console_stop();
+    }
+    m_terminalIsPython = false;
+    m_consolePrompt->setText(QStringLiteral("$"));
+    m_consoleInput->setPlaceholderText(QStringLiteral("Shell command, Enter to run"));
+    m_console->clear();
+    m_console->appendPlainText(QStringLiteral("Shell in %1\n").arg(displayPath(directory)));
+    m_terminalStartAction->setEnabled(false);
+    m_terminalStopAction->setEnabled(true);
+    m_consoleStartAction->setEnabled(isPythonContext());
+    m_consoleStopAction->setEnabled(false);
+    m_bottom->setCurrentWidget(m_consolePage);
+    m_runner.terminal_start(directory);
+    m_consoleInput->setFocus();
+}
+
+void MainWindow::startConsole()
+{
+    if (!isPythonContext()) {
+        showStatus(QStringLiteral("Python console is only for Python files. Use Terminal (Ctrl+`) instead."),
+                   4000);
+        return;
+    }
+    if (activeInterpreter().isEmpty()) {
+        showStatus(QStringLiteral("No Python interpreter selected"), 3000);
+        return;
+    }
+    m_terminalIsPython = true;
+    m_consolePrompt->setText(QStringLiteral(">>>"));
+    m_consoleInput->setPlaceholderText(QStringLiteral("Python statement, Enter to send"));
+    m_console->clear();
+    m_consoleStartAction->setEnabled(false);
+    m_consoleStopAction->setEnabled(true);
+    m_terminalStartAction->setEnabled(false);
+    m_terminalStopAction->setEnabled(false);
+    m_bottom->setCurrentWidget(m_consolePage);
+    m_runner.console_start(activeInterpreter(), projectCwd());
+    m_consoleInput->setFocus();
+}
+
+void MainWindow::stopConsole()
+{
+    m_runner.console_stop();
+    m_terminalStartAction->setEnabled(true);
+    m_terminalStopAction->setEnabled(false);
+    m_consoleStartAction->setEnabled(isPythonContext());
+    m_consoleStopAction->setEnabled(false);
+}
+
+void MainWindow::sendConsoleLine()
+{
+    const QString line = m_consoleInput->text();
+    m_consoleInput->clear();
+    if (line.isEmpty())
+        return;
+    // Echo what was typed; piped shells and REPLs do not echo stdin.
+    m_console->appendPlainText(m_terminalIsPython ? QStringLiteral(">>> ") + line
+                                                  : QStringLiteral("$ ") + line);
+    m_runner.console_input(line);
+}
+
+void MainWindow::updateLanguageActions()
+{
+    const bool python = isPythonContext();
+    if (m_runSelectionAction)
+        m_runSelectionAction->setEnabled(python);
+    if (m_lintAction)
+        m_lintAction->setEnabled(python);
+    if (m_formatAction)
+        m_formatAction->setEnabled(python);
+    if (m_typeCheckAction)
+        m_typeCheckAction->setEnabled(python);
+    if (m_consoleStartAction && !m_terminalIsPython)
+        m_consoleStartAction->setEnabled(python);
+    if (m_interpreterLabel)
+        m_interpreterLabel->setVisible(python);
+    ensureLspServer();
+}
+
+void MainWindow::showEnvironments()
+{
+    EnvDialog dialog(knownInterpreters(), m_projectRoot, activeInterpreter(), this);
+    dialog.setAttribute(Qt::WA_DeleteOnClose, false);
+    m_envDialog = &dialog;
+    connect(&dialog, &EnvDialog::venvRequested, this, [this, &dialog](const QString &base, const QString &target) {
+        dialog.appendLog(QStringLiteral("Creating %1 ...").arg(target));
+        m_environment.create_venv(base, target);
+    });
+    connect(&dialog, &EnvDialog::installRequested, this,
+            [this, &dialog](const QString &interpreter, const QString &spec) {
+                dialog.appendLog(QStringLiteral("%1 -m pip install %2 ...").arg(interpreter, spec));
+                m_environment.install_packages(interpreter, spec);
+            });
+    const int result = dialog.exec();
+    m_envDialog = nullptr;
+    if (result == QDialog::Accepted) {
+        m_interpreter = dialog.selectedInterpreter();
+        if (!m_projectRoot.isEmpty())
+            m_projectInterpreters.insert(m_projectRoot, m_interpreter);
+        updateInterpreterLabel();
+        saveSettings();
+    }
+}
+
+void MainWindow::showEditorSettings()
+{
+    SettingsDialog dialog(m_fontFamily, m_fontSize, m_tabWidth, m_useSpaces, m_wordWrap, m_themes,
+                          m_themeId, m_themeDirectories, m_languages, m_languageOverrides,
+                          currentTheme(), this);
+    // Live preview: palette edits and theme switches apply immediately;
+    // cancelling restores the theme that was active before the dialog.
+    connect(&dialog, &SettingsDialog::paletteEdited, this,
+            [this](const ThemeSpec &theme) { applyThemeSpec(theme); });
+    if (dialog.exec() != QDialog::Accepted) {
+        applyTheme();
+        return;
+    }
+    m_languageOverrides = dialog.languageOverrides();
+    m_themeId = dialog.themeId();
+    m_fontFamily = dialog.fontFamily();
+    m_fontSize = dialog.fontSize();
+    m_tabWidth = dialog.tabWidth();
+    m_useSpaces = dialog.useSpaces();
+    m_wordWrap = dialog.wordWrap();
+
+    if (dialog.paletteChanged()) {
+        // Editing a built-in colours a copy, so the original stays intact.
+        ThemeSpec edited = dialog.editedTheme();
+        if (edited.manifest.isEmpty() && !edited.id.endsWith(QStringLiteral("-custom"))) {
+            edited.name += QStringLiteral(" (custom)");
+            edited.id += QStringLiteral("-custom");
+        }
+        const QString saved = m_plugins.save_theme(Themes::toJson(edited));
+        if (saved.isEmpty()) {
+            showStatus(QStringLiteral("Could not save the custom theme"), 4000);
+        } else {
+            m_themeId = edited.id;
+            refreshThemes();
+            showStatus(QStringLiteral("Theme saved: %1").arg(displayPath(saved)), 4000);
+        }
+    }
+    applyTheme();
+    applyEditorSettings();
+    saveSettings();
+}
+
+void MainWindow::applyEditorSettings()
+{
+    for (int index = 0; index < m_tabs->count(); ++index) {
+        auto *editor = qobject_cast<CodeEditor *>(m_tabs->widget(index));
+        if (!editor)
+            continue;
+        editor->setTabWidth(m_tabWidth);
+        editor->setUseSpaces(m_useSpaces);
+        editor->setEditorFont(m_fontFamily, m_fontSize);
+        editor->applyWordWrap(m_wordWrap);
+    }
+}
+
+void MainWindow::applyTheme()
+{
+    static const bool kFusion = [] {
+        QApplication::setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+        return true;
+    }();
+    Q_UNUSED(kFusion)
+
+    applyThemeSpec(currentTheme());
+    rebuildThemeMenu();
+}
+
+void MainWindow::applyThemeSpec(const ThemeSpec &theme)
+{
+    m_dark = theme.dark;
+
+    // Clearing first makes Qt take the palette for every widget before the
+    // stylesheet rules are layered on top.
+    qApp->setStyleSheet(QString());
+    qApp->setPalette(Theme::palette(theme));
+    qApp->setStyleSheet(Theme::styleSheet(theme));
+
+    const EditorColors colors = Theme::editorColors(theme);
+    for (int index = 0; index < m_tabs->count(); ++index) {
+        if (auto *editor = qobject_cast<CodeEditor *>(m_tabs->widget(index)))
+            editor->setColors(colors);
+    }
+}
+
+void MainWindow::refreshThemes()
+{
+    m_themes = Themes::parse(m_plugins.themes(m_projectRoot), &m_themeDirectories, &m_themeErrors);
+    if (m_themes.isEmpty())
+        m_themes.append(Themes::fallback(m_themeId != QLatin1String("light")));
+    if (!Themes::byId(m_themes, m_themeId))
+        m_themeId = m_themes.first().id;
+    rebuildThemeMenu();
+}
+
+const ThemeSpec &MainWindow::currentTheme() const
+{
+    if (const ThemeSpec *theme = Themes::byId(m_themes, m_themeId))
+        return *theme;
+    static const ThemeSpec fallback = Themes::fallback(true);
+    return fallback;
+}
+
+void MainWindow::setTheme(const QString &id)
+{
+    m_themeId = id;
+    applyTheme();
+    saveSettings();
+}
+
+void MainWindow::rebuildThemeMenu()
+{
+    if (!m_themeMenu)
+        return;
+    m_themeMenu->clear();
+    for (const ThemeSpec &theme : m_themes) {
+        QAction *action = m_themeMenu->addAction(theme.name);
+        action->setCheckable(true);
+        action->setChecked(theme.id == m_themeId);
+        const QString id = theme.id;
+        connect(action, &QAction::triggered, this, [this, id] { setTheme(id); });
+    }
+    m_themeMenu->addSeparator();
+    QAction *reload = m_themeMenu->addAction(QStringLiteral("Reload Themes"));
+    connect(reload, &QAction::triggered, this, [this] {
+        refreshThemes();
+        applyTheme();
+    });
+}
+
+
+void MainWindow::focusFind(bool replace)
+{
+    m_findBar->show();
+    if (replace)
+        m_replaceEdit->setFocus();
+    else
+        m_findEdit->setFocus();
+    m_findEdit->selectAll();
+    updateFindBar();
+}
+
+void MainWindow::updateFindBar()
+{
+    if (auto *editor = currentEditor())
+        editor->setSearchHighlight(m_findEdit->text(), m_caseCheck->isChecked());
+}
+
+void MainWindow::performFind(bool backwards)
+{
+    if (!m_findBar->isVisible())
+        focusFind(false);
+    CodeEditor *editor = currentEditor();
+    if (!editor || m_findEdit->text().isEmpty())
+        return;
+    editor->findNext(m_findEdit->text(), backwards, m_caseCheck->isChecked(), m_wordCheck->isChecked());
+}
+
+void MainWindow::replaceOne()
+{
+    if (CodeEditor *editor = currentEditor()) {
+        editor->replaceCurrent(m_findEdit->text(), m_replaceEdit->text(), m_caseCheck->isChecked(),
+                               m_wordCheck->isChecked());
+    }
+}
+
+void MainWindow::replaceAllOccurrences()
+{
+    if (CodeEditor *editor = currentEditor()) {
+        const int count = editor->replaceAll(m_findEdit->text(), m_replaceEdit->text(),
+                                             m_caseCheck->isChecked(), m_wordCheck->isChecked());
+        showStatus(QStringLiteral("Replaced %1 occurrence(s)").arg(count), 3000);
+    }
+}
+
+void MainWindow::goToLineDialog()
+{
+    CodeEditor *editor = currentEditor();
+    if (!editor)
+        return;
+    bool ok = false;
+    const int line = QInputDialog::getInt(this, QStringLiteral("Go to Line"),
+                                          QStringLiteral("Line number:"), 1, 1,
+                                          qMax(1, editor->blockCount()), 1, &ok);
+    if (ok)
+        editor->goToLine(line);
+}
+
+void MainWindow::findInProject()
+{
+    if (m_projectRoot.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("Find in Files"),
+                                 QStringLiteral("Open a project folder first."));
+        return;
+    }
+    bool ok = false;
+    const QString needle = QInputDialog::getText(this, QStringLiteral("Find in Files"),
+                                                 QStringLiteral("Search for:"), QLineEdit::Normal,
+                                                 m_findEdit->text(), &ok);
+    if (!ok || needle.trimmed().isEmpty())
+        return;
+    const QString results = m_workspace.search(m_projectRoot, needle, false);
+    m_toolProblems = results.isEmpty() ? QStringLiteral("No matches for \"%1\"").arg(needle) : results;
+    renderProblems();
+    m_bottom->setCurrentWidget(m_problemsPage);
+    showStatus(QStringLiteral("Search finished"), 3000);
+}
+
+void MainWindow::lintWithRuff()
+{
+    CodeEditor *editor = currentEditor();
+    if (!editor || editor->fileName().isEmpty()) {
+        showStatus(QStringLiteral("Save the file before linting"), 3000);
+        return;
+    }
+    const QString ruff = QStandardPaths::findExecutable(QStringLiteral("ruff"));
+    if (ruff.isEmpty()) {
+        m_toolProblems = QStringLiteral(
+                               "ruff is not installed.\n\nInstall it with:\n  pacman -S ruff\n  or: %1 -m pip install ruff")
+                               .arg(activeInterpreter());
+        renderProblems();
+        m_bottom->setCurrentWidget(m_problemsPage);
+        return;
+    }
+    if (editor->document()->isModified())
+        saveEditor(editor, editor->fileName());
+    runTool(ruff, { QStringLiteral("check"),
+                    QStringLiteral("--output-format=concise"),
+                    editor->fileName() },
+            ToolPurpose::Lint);
+}
+
+void MainWindow::formatWithRuff()
+{
+    CodeEditor *editor = currentEditor();
+    if (!editor || editor->fileName().isEmpty()) {
+        showStatus(QStringLiteral("Save the file before formatting"), 3000);
+        return;
+    }
+    const QString ruff = QStandardPaths::findExecutable(QStringLiteral("ruff"));
+    if (ruff.isEmpty()) {
+        m_toolProblems = QStringLiteral("ruff is not installed.\n\nInstall it with: pacman -S ruff");
+        renderProblems();
+        m_bottom->setCurrentWidget(m_problemsPage);
+        return;
+    }
+    if (editor->document()->isModified() && !saveEditor(editor, editor->fileName()))
+        return;
+    m_pendingFormatPath = editor->fileName();
+    runTool(ruff, { QStringLiteral("format"), editor->fileName() }, ToolPurpose::Format);
+}
+
+void MainWindow::typeCheckWithPyright()
+{
+    CodeEditor *editor = currentEditor();
+    if (!editor || editor->fileName().isEmpty()) {
+        showStatus(QStringLiteral("Save the file before type checking"), 3000);
+        return;
+    }
+    QString pyright = QStandardPaths::findExecutable(QStringLiteral("pyright"));
+    if (pyright.isEmpty())
+        pyright = QStandardPaths::findExecutable(QStringLiteral("basedpyright"));
+    if (pyright.isEmpty()) {
+        m_toolProblems = QStringLiteral(
+            "pyright is not installed.\n\nInstall it with:\n  pacman -S pyright\n  or: npm i -g pyright");
+        renderProblems();
+        m_bottom->setCurrentWidget(m_problemsPage);
+        return;
+    }
+    if (editor->document()->isModified())
+        saveEditor(editor, editor->fileName());
+    runTool(pyright, { editor->fileName() }, ToolPurpose::TypeCheck);
+}
+
+void MainWindow::runTool(const QString &program, const QStringList &arguments, ToolPurpose purpose)
+{
+    m_toolPurpose = purpose;
+    m_toolProblems = QStringLiteral("\u25B6 %1 %2\n\n").arg(displayPath(program), arguments.join(QLatin1Char(' ')));
+    renderProblems();
+    m_bottom->setCurrentWidget(m_problemsPage);
+    m_tools.run(program, arguments.join(QLatin1Char('\n')), projectCwd());
+}
+
+void MainWindow::onToolFinished(int code)
+{
+    m_toolProblems += code == 0 ? QStringLiteral("\n\u2713 done\n")
+                                : QStringLiteral("\n\u2717 finished with code %1\n").arg(code);
+    renderProblems();
+    if (m_toolPurpose == ToolPurpose::Format && !m_pendingFormatPath.isEmpty()) {
+        if (CodeEditor *editor = editorForPath(m_pendingFormatPath)) {
+            if (!editor->document()->isModified())
+                editor->setPlainText(m_workspace.read_file(m_pendingFormatPath));
+        }
+        m_pendingFormatPath.clear();
+    }
+    m_toolPurpose = ToolPurpose::None;
+}
+
+
+QString MainWindow::lspServerFor(const LanguageSpec &language) const
+{
+    QStringList overrides = m_languageOverrides.value(language.id);
+    if (m_projectLanguages.contains(language.id))
+        overrides = m_projectLanguages.value(language.id);
+    const QString command = overrides.value(2);
+    if (!command.isEmpty())
+        return command;
+    const QString installed = installedLspBinary(language.id);
+    return installed.isEmpty() ? Languages::defaultLspServer(language.id) : installed;
+}
+
+void MainWindow::stopLspServer()
+{
+    if (!m_lspRunning)
+        return;
+    m_lsp.stop();
+    m_lspRunning = false;
+    m_lspLanguageId.clear();
+    m_lspOpenDocs.clear();
+}
+
+void MainWindow::ensureLspServer()
+{
+    if (!m_tabs)
+        return;
+    CodeEditor *editor = currentEditor();
+    if (!editor)
+        return;
+    const LanguageSpec *language = Languages::forFile(m_languages, editor->fileName());
+    if (!language && !m_projectLanguage.isEmpty())
+        language = Languages::byId(m_languages, m_projectLanguage);
+    if (!language) {
+        stopLspServer();
+        return;
+    }
+    const QString command = lspServerFor(*language);
+    if (command.isEmpty()) {
+        stopLspServer();
+        return;
+    }
+
+    auto openMatchingDocs = [this, language] {
+        for (int index = 0; index < m_tabs->count(); ++index) {
+            auto *tab = qobject_cast<CodeEditor *>(m_tabs->widget(index));
+            if (!tab || tab->fileName().isEmpty())
+                continue;
+            const LanguageSpec *tabLanguage = Languages::forFile(m_languages, tab->fileName());
+            if (!tabLanguage || tabLanguage->id != language->id)
+                continue;
+            if (m_lspOpenDocs.contains(tab->fileName()))
+                continue;
+            m_lsp.open_file(tab->fileName(), tab->toPlainText());
+            m_lspOpenDocs.insert(tab->fileName());
+        }
+    };
+
+    if (m_lspRunning && m_lspLanguageId == language->id) {
+        openMatchingDocs();
+        return;
+    }
+
+    const QString program = command.split(QLatin1Char(' '), Qt::SkipEmptyParts).value(0);
+    if (program.isEmpty() || QStandardPaths::findExecutable(program).isEmpty()) {
+        const bool isDefault = command == Languages::defaultLspServer(language->id);
+        if (isDefault && !m_lspInstallAttempted.contains(language->id)) {
+            m_lspInstallAttempted.insert(language->id);
+            showStatus(QStringLiteral("Installing %1 LSP server into your user space (see Output)...")
+                           .arg(program),
+                       6000);
+            installLspServer(language->id);
+        } else if (!isDefault && !m_lspUnavailable.contains(command)) {
+            m_lspUnavailable.insert(command);
+            showStatus(QStringLiteral("LSP server not found: %1 (install it, or set one in Settings > Build & Run)")
+                           .arg(program),
+                       5000);
+        }
+        stopLspServer();
+        return;
+    }
+
+    stopLspServer();
+    const QString root = m_projectRoot.isEmpty() ? QFileInfo(editor->fileName()).absolutePath()
+                                                 : m_projectRoot;
+    m_lsp.start(command, root);
+    m_lspRunning = true;
+    m_lspLanguageId = language->id;
+    openMatchingDocs();
+    showStatus(QStringLiteral("LSP: %1").arg(program), 3000);
+}
+
+void MainWindow::renderProblems()
+{
+    if (!m_problems)
+        return;
+    QString text = m_toolProblems;
+    bool any = false;
+    for (auto it = m_diagnostics.constBegin(); it != m_diagnostics.constEnd(); ++it)
+        any = any || !it.value().isEmpty();
+    if (any) {
+        if (!text.isEmpty() && !text.endsWith(QLatin1Char('\n')))
+            text += QLatin1Char('\n');
+        text += QStringLiteral("\n--- LSP diagnostics ---\n");
+        QStringList paths = m_diagnostics.keys();
+        paths.sort();
+        for (const QString &path : paths) {
+            for (const LspDiagnostic &diagnostic : m_diagnostics.value(path)) {
+                text += QStringLiteral("%1:%2:%3: %4: %5\n")
+                            .arg(displayPath(path))
+                            .arg(diagnostic.startLine + 1)
+                            .arg(diagnostic.startColumn + 1)
+                            .arg(severityWord(diagnostic.severity), diagnostic.message);
+            }
+        }
+    }
+    m_problems->setPlainText(text);
+    m_problems->moveCursor(QTextCursor::End);
+}
+
+void MainWindow::onLspDiagnostics(const QString &path, const QString &json)
+{
+    QList<LspDiagnostic> diagnostics;
+    const QJsonArray items = QJsonDocument::fromJson(json.toUtf8()).array();
+    for (const QJsonValue &item : items) {
+        const QJsonObject object = item.toObject();
+        const QJsonObject range = object.value(QStringLiteral("range")).toObject();
+        const QJsonObject start = range.value(QStringLiteral("start")).toObject();
+        const QJsonObject end = range.value(QStringLiteral("end")).toObject();
+        LspDiagnostic diagnostic;
+        diagnostic.startLine = start.value(QStringLiteral("line")).toInt();
+        diagnostic.startColumn = start.value(QStringLiteral("character")).toInt();
+        diagnostic.endLine = end.value(QStringLiteral("line")).toInt(diagnostic.startLine);
+        diagnostic.endColumn = end.value(QStringLiteral("character")).toInt(diagnostic.startColumn);
+        diagnostic.severity = object.value(QStringLiteral("severity")).toInt(1);
+        diagnostic.message = object.value(QStringLiteral("message")).toString();
+        diagnostics.append(diagnostic);
+    }
+    if (diagnostics.isEmpty())
+        m_diagnostics.remove(path);
+    else
+        m_diagnostics.insert(path, diagnostics);
+    if (CodeEditor *editor = editorForPath(path))
+        editor->setDiagnostics(diagnostics);
+    renderProblems();
+}
+
+void MainWindow::onDefinitionResult(const QString &json)
+{
+    const QList<LspLocation> locations = parseLspLocations(json);
+    if (locations.isEmpty()) {
+        showStatus(QStringLiteral("No definition found"), 3000);
+        return;
+    }
+    const LspLocation &location = locations.first();
+    if (location.path.isEmpty())
+        return;
+    CodeEditor *current = currentEditor();
+    if (!current || QFileInfo(current->fileName()).canonicalFilePath()
+                        != QFileInfo(location.path).canonicalFilePath())
+        openFile(location.path);
+    if (CodeEditor *editor = editorForPath(location.path))
+        editor->goToPosition(location.line, location.column);
+}
+
+void MainWindow::onReferencesResult(const QString &json)
+{
+    const QList<LspLocation> locations = parseLspLocations(json);
+    if (locations.isEmpty()) {
+        showStatus(QStringLiteral("No references found"), 3000);
+        return;
+    }
+    QString text = QStringLiteral("References (%1)\n").arg(locations.size());
+    for (const LspLocation &location : locations) {
+        text += QStringLiteral("%1:%2:%3\n")
+                    .arg(displayPath(location.path))
+                    .arg(location.line + 1)
+                    .arg(location.column + 1);
+    }
+    m_toolProblems = text;
+    renderProblems();
+    m_bottom->setCurrentWidget(m_problemsPage);
+    showStatus(QStringLiteral("%1 reference(s)").arg(locations.size()), 3000);
+}
+
+void MainWindow::onHoverResult(const QString &json)
+{
+    const QJsonObject root = QJsonDocument::fromJson(json.toUtf8()).object();
+    const QString text =
+        stripMarkdownFences(hoverTextOf(root.value(QStringLiteral("contents"))));
+    if (text.isEmpty() || !m_hoverEditor)
+        return;
+    QToolTip::showText(QCursor::pos(), text, m_hoverEditor.data(), QRect(), 8000);
+}
+
+void MainWindow::onRenameResult(const QString &json)
+{
+    const QJsonObject root = QJsonDocument::fromJson(json.toUtf8()).object();
+    QHash<QString, QJsonArray> editsByPath;
+    const QJsonObject changes = root.value(QStringLiteral("changes")).toObject();
+    for (auto it = changes.constBegin(); it != changes.constEnd(); ++it)
+        editsByPath.insert(QUrl(it.key()).toLocalFile(), it.value().toArray());
+    for (const QJsonValue &item : root.value(QStringLiteral("documentChanges")).toArray()) {
+        const QJsonObject object = item.toObject();
+        const QString uri =
+            object.value(QStringLiteral("textDocument")).toObject().value(QStringLiteral("uri")).toString();
+        if (!uri.isEmpty())
+            editsByPath.insert(QUrl(uri).toLocalFile(), object.value(QStringLiteral("edits")).toArray());
+    }
+    if (editsByPath.isEmpty()) {
+        showStatus(QStringLiteral("LSP returned no rename edits"), 3000);
+        return;
+    }
+
+    auto positionOf = [](const QJsonObject &edit, bool start) {
+        const QJsonObject range = edit.value(QStringLiteral("range")).toObject();
+        const QJsonObject point = range.value(start ? QStringLiteral("start") : QStringLiteral("end")).toObject();
+        return qMakePair(point.value(QStringLiteral("line")).toInt(),
+                         point.value(QStringLiteral("character")).toInt());
+    };
+
+    int applied = 0;
+    for (auto it = editsByPath.constBegin(); it != editsByPath.constEnd(); ++it) {
+        CodeEditor *editor = editorForPath(it.key());
+        if (!editor) {
+            openFile(it.key());
+            editor = editorForPath(it.key());
+        }
+        if (!editor)
+            continue;
+        QList<QJsonObject> edits;
+        for (const QJsonValue &value : it.value())
+            edits.append(value.toObject());
+        std::sort(edits.begin(), edits.end(), [&positionOf](const QJsonObject &a, const QJsonObject &b) {
+            const auto startA = positionOf(a, true);
+            const auto startB = positionOf(b, true);
+            return startA.first != startB.first ? startA.first > startB.first : startA.second > startB.second;
+        });
+        QTextDocument *document = editor->document();
+        auto offsetOf = [document](const QPair<int, int> &point) {
+            const QTextBlock block = document->findBlockByNumber(qMax(0, point.first));
+            if (!block.isValid())
+                return qMax(0, document->characterCount() - 1);
+            return qMin(block.position() + qMax(0, point.second), block.position() + block.length());
+        };
+        for (const QJsonObject &edit : edits) {
+            QTextCursor cursor(document);
+            cursor.setPosition(offsetOf(positionOf(edit, true)));
+            cursor.setPosition(offsetOf(positionOf(edit, false)), QTextCursor::KeepAnchor);
+            cursor.insertText(edit.value(QStringLiteral("newText")).toString());
+            ++applied;
+        }
+    }
+    showStatus(applied > 0 ? QStringLiteral("Renamed %1 occurrence(s)").arg(applied)
+                           : QStringLiteral("Rename failed"),
+               3000);
+}
+
+void MainWindow::gotoDefinition()
+{
+    CodeEditor *editor = currentEditor();
+    if (!editor || editor->fileName().isEmpty())
+        return;
+    ensureLspServer();
+    if (!m_lspRunning) {
+        showStatus(QStringLiteral("No LSP server running for this file"), 3000);
+        return;
+    }
+    const QTextCursor cursor = editor->textCursor();
+    m_lsp.goto_definition(editor->fileName(), cursor.blockNumber(),
+                          cursor.position() - cursor.block().position());
+}
+
+void MainWindow::findReferences()
+{
+    CodeEditor *editor = currentEditor();
+    if (!editor || editor->fileName().isEmpty())
+        return;
+    ensureLspServer();
+    if (!m_lspRunning) {
+        showStatus(QStringLiteral("No LSP server running for this file"), 3000);
+        return;
+    }
+    const QTextCursor cursor = editor->textCursor();
+    m_lsp.find_references(editor->fileName(), cursor.blockNumber(),
+                          cursor.position() - cursor.block().position());
+}
+
+void MainWindow::renameSymbol()
+{
+    CodeEditor *editor = currentEditor();
+    if (!editor || editor->fileName().isEmpty())
+        return;
+    ensureLspServer();
+    if (!m_lspRunning) {
+        showStatus(QStringLiteral("No LSP server running for this file"), 3000);
+        return;
+    }
+    QTextCursor cursor = editor->textCursor();
+    cursor.select(QTextCursor::WordUnderCursor);
+    const QString word = cursor.selectedText();
+    bool ok = false;
+    const QString name = QInputDialog::getText(this, QStringLiteral("Rename Symbol"),
+                                               QStringLiteral("New name:"), QLineEdit::Normal, word, &ok);
+    if (!ok || name.isEmpty() || name == word)
+        return;
+    const QTextCursor at = editor->textCursor();
+    m_lsp.rename(editor->fileName(), at.blockNumber(), at.position() - at.block().position(), name);
+}
+
+
+QString MainWindow::lspInstallDir() const
+{
+    return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
+        + QStringLiteral("/fast-ide/lsp");
+}
+
+QString MainWindow::installedLspBinary(const QString &languageId) const
+{
+    const QString dir = lspInstallDir();
+    QString path;
+    if (languageId == QLatin1String("python"))
+        path = dir + QStringLiteral("/venv/bin/pylsp");
+    else if (languageId == QLatin1String("c") || languageId == QLatin1String("cpp"))
+        path = dir + QStringLiteral("/venv/bin/clangd");
+    else if (languageId == QLatin1String("rust"))
+        path = dir + QStringLiteral("/bin/rust-analyzer");
+    else
+        return QString();
+    const QFileInfo info(path);
+    return info.exists() && info.isExecutable() ? path : QString();
+}
+
+void MainWindow::installLspServer(const QString &languageId)
+{
+    if (m_lspInstalling.contains(languageId))
+        return;
+    if (m_installProcess->state() != QProcess::NotRunning) {
+        showStatus(QStringLiteral("Another LSP install is in progress"), 3000);
+        return;
+    }
+    const QString dir = lspInstallDir();
+    QDir().mkpath(dir);
+    m_lspInstalling.insert(languageId);
+    m_installLanguage = languageId;
+    m_bottom->setCurrentWidget(m_outputPage);
+
+    if (languageId == QLatin1String("rust")) {
+        appendOutput(QStringLiteral("Downloading rust-analyzer into %1 ...\n").arg(displayPath(dir)));
+        const QUrl url(QStringLiteral(
+            "https://github.com/rust-lang/rust-analyzer/releases/latest/download/"
+            "rust-analyzer-x86_64-unknown-linux-gnu.gz"));
+        QNetworkReply *reply = m_net->get(QNetworkRequest(url));
+        connect(reply, &QNetworkReply::finished, this, [this, reply, dir] {
+            reply->deleteLater();
+            if (reply->error() != QNetworkReply::NoError) {
+                appendOutput(QStringLiteral("Download failed: %1\n").arg(reply->errorString()), true);
+                finishLspInstall(QStringLiteral("rust"), false);
+                return;
+            }
+            const QString gzPath = dir + QStringLiteral("/rust-analyzer.gz");
+            QFile file(gzPath);
+            if (!file.open(QIODevice::WriteOnly) || file.write(reply->readAll()) < 0) {
+                appendOutput(QStringLiteral("Cannot write %1\n").arg(displayPath(gzPath)), true);
+                finishLspInstall(QStringLiteral("rust"), false);
+                return;
+            }
+            file.close();
+            const QString binPath = dir + QStringLiteral("/bin/rust-analyzer");
+            QDir().mkpath(QFileInfo(binPath).absolutePath());
+            const QString script =
+                QStringLiteral("gzip -dc '%1' > '%2' && chmod +x '%2'").arg(gzPath, binPath);
+            appendOutput(QStringLiteral("Installing rust-analyzer ...\n"));
+            m_installProcess->setProgram(QStringLiteral("/bin/sh"));
+            m_installProcess->setArguments({ QStringLiteral("-c"), script });
+            m_installProcess->start();
+        });
+        return;
+    }
+
+    // Python and C/C++ servers install into a private venv under the install
+    // dir, so no pip, system packages or sudo are involved.
+    const QString package = languageId == QLatin1String("python")
+        ? QStringLiteral("python-lsp-server")
+        : QStringLiteral("clangd-bin");
+    const QString venv = dir + QStringLiteral("/venv");
+    appendOutput(QStringLiteral("Installing %1 into %2 (user space, no sudo) ...\n")
+                     .arg(package, displayPath(dir)));
+    const QString script =
+        QStringLiteral("V='%1'; test -x \"$V/bin/pip\" || python3 -m venv \"$V\"; "
+                       "\"$V/bin/pip\" install --quiet %2")
+            .arg(venv, package);
+    m_installProcess->setProgram(QStringLiteral("/bin/sh"));
+    m_installProcess->setArguments({ QStringLiteral("-c"), script });
+    m_installProcess->start();
+}
+
+void MainWindow::finishLspInstall(const QString &languageId, bool ok)
+{
+    m_lspInstalling.remove(languageId);
+    if (ok) {
+        appendOutput(QStringLiteral("LSP server for %1 installed.\n").arg(languageId));
+        showStatus(QStringLiteral("LSP server installed for %1").arg(languageId), 4000);
+        ensureLspServer();
+    } else {
+        showStatus(QStringLiteral("LSP install failed for %1 - see Output").arg(languageId), 5000);
+    }
+}
+
+void MainWindow::installLspForCurrent()
+{
+    const LanguageSpec *language = currentLanguage();
+    if (!language && !m_projectLanguage.isEmpty())
+        language = Languages::byId(m_languages, m_projectLanguage);
+    if (!language) {
+        showStatus(QStringLiteral("Open a source file first"), 3000);
+        return;
+    }
+    if (!installedLspBinary(language->id).isEmpty()) {
+        showStatus(QStringLiteral("LSP server for %1 is already installed in your user space")
+                       .arg(language->name),
+                   4000);
+        return;
+    }
+    m_lspInstallAttempted.remove(language->id);
+    m_lspUnavailable.remove(lspServerFor(*language));
+    installLspServer(language->id);
+}
+
+
+void MainWindow::showMarketplace()
+{
+    QStringList installed;
+    const QStringList dirs = m_pluginDirectories.isEmpty()
+        ? QStringList{ m_plugins.user_plugin_dir() }
+        : m_pluginDirectories;
+    for (const QString &dir : dirs) {
+        const QStringList files = QDir(dir).entryList({ QStringLiteral("*.so"), QStringLiteral("*.json") },
+                                                      QDir::Files);
+        for (const QString &file : files)
+            installed.append(file);
+    }
+
+    MarketplaceDialog dialog(installed, m_marketplaceIndex, this);
+    m_marketplace = &dialog;
+    connect(&dialog, &MarketplaceDialog::installRequested, this,
+            [this](const QString &name, const QString &kind, const QString &url,
+                   const QString &fileName, const QString &payload) {
+                installMarketplaceEntry(name, kind, url, fileName, payload);
+            });
+
+    if (!m_marketplaceIndex.isEmpty()) {
+        QNetworkReply *reply = m_net->get(QNetworkRequest(QUrl(m_marketplaceIndex)));
+        connect(reply, &QNetworkReply::finished, this, [this, reply, &dialog] {
+            reply->deleteLater();
+            if (reply->error() != QNetworkReply::NoError) {
+                appendOutput(QStringLiteral("Marketplace index failed: %1\n").arg(reply->errorString()),
+                             true);
+                return;
+            }
+            const QJsonArray entries = QJsonDocument::fromJson(reply->readAll()).array();
+            if (!entries.isEmpty())
+                dialog.addEntries(entries);
+        });
+    }
+
+    dialog.exec();
+    m_marketplace = nullptr;
+    m_marketplaceIndex = dialog.indexUrl();
+    saveSettings();
+}
+
+void MainWindow::installMarketplaceEntry(const QString &name, const QString &kind, const QString &url,
+                                         const QString &fileName, const QString &payload)
+{
+    Q_UNUSED(kind)
+    const QString dir = m_plugins.user_plugin_dir();
+    QDir().mkpath(dir);
+    const QString target = dir + QLatin1Char('/') + fileName;
+
+    auto done = [this, name, target, fileName](bool ok) {
+        if (ok) {
+            appendOutput(QStringLiteral("Installed plugin \"%1\" -> %2\n").arg(name, displayPath(target)));
+            refreshLanguages();
+            showStatus(QStringLiteral("Plugin installed: %1").arg(name), 4000);
+            if (m_marketplace)
+                m_marketplace->setInstalled(fileName);
+        } else {
+            showStatus(QStringLiteral("Plugin install failed: %1").arg(name), 4000);
+        }
+    };
+
+    if (!payload.isEmpty()) {
+        QFile file(target);
+        done(file.open(QIODevice::WriteOnly) && file.write(payload.toUtf8()) >= 0);
+        return;
+    }
+    if (url.isEmpty()) {
+        showStatus(QStringLiteral("Plugin \"%1\" has no download URL").arg(name), 4000);
+        return;
+    }
+    appendOutput(QStringLiteral("Downloading plugin \"%1\" ...\n").arg(name));
+    m_bottom->setCurrentWidget(m_outputPage);
+    QNetworkReply *reply = m_net->get(QNetworkRequest(QUrl(url)));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, target, done] {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError) {
+            appendOutput(QStringLiteral("Download failed: %1\n").arg(reply->errorString()), true);
+            done(false);
+            return;
+        }
+        QFile file(target);
+        done(file.open(QIODevice::WriteOnly) && file.write(reply->readAll()) >= 0);
+    });
+}
+
+void MainWindow::runSmokeTest()
+{
+    // IDE_SMOKE_TEST runs Python; IDE_SMOKE_CPP compiles and runs C++ instead.
+    const bool cpp = qEnvironmentVariableIsSet("IDE_SMOKE_CPP");
+    const QString path = QDir::tempPath()
+        + (cpp ? QStringLiteral("/fast-ide-smoke.cpp") : QStringLiteral("/fast-ide-smoke.py"));
+    const QString marker = cpp ? QStringLiteral("cpp smoke ok") : QStringLiteral("smoke ok");
+
+    CodeEditor *editor = createEditor();
+    editor->setPlainText(cpp
+                             ? QStringLiteral("#include <cstdio>\n\nint main()\n{\n"
+                                              "    std::printf(\"cpp smoke ok\\n\");\n"
+                                              "    return 0;\n}\n")
+                             : QStringLiteral("print('smoke ok')\n"));
+    saveEditor(editor, path);
+    connect(&m_runner, &python_ide::Runner::finished, this, [this, marker](int code) {
+        const QString text = m_output->toPlainText();
+        const bool ok = code == 0 && text.contains(marker);
+        std::fprintf(stderr, "smoke: exit=%d output=%s\n", code, qPrintable(text));
+        QCoreApplication::exit(ok ? 0 : 1);
+    });
+    if (cpp)
+        buildFile(true);
+    else
+        runFile();
+}
+
+void MainWindow::refreshLanguages()
+{
+    m_languages = Languages::parse(m_plugins.languages(m_projectRoot), &m_pluginDirectories,
+                                   &m_pluginErrors);
+    for (int index = 0; index < m_tabs->count(); ++index) {
+        auto *editor = qobject_cast<CodeEditor *>(m_tabs->widget(index));
+        if (!editor)
+            continue;
+        if (const LanguageSpec *language = Languages::forFile(m_languages, editor->fileName()))
+            editor->setLanguage(*language);
+    }
+}
+
+const LanguageSpec *MainWindow::currentLanguage() const
+{
+    CodeEditor *editor = currentEditor();
+    return editor ? Languages::forFile(m_languages, editor->fileName()) : nullptr;
+}
+
+QString MainWindow::commandFor(const LanguageSpec &language, bool build) const
+{
+    const QStringList override = m_projectLanguages.contains(language.id)
+        ? m_projectLanguages.value(language.id)
+        : m_languageOverrides.value(language.id);
+    QString command = build ? override.value(0) : override.value(1);
+    if (command.isEmpty())
+        command = build ? language.buildCommand : language.runCommand;
+    if (command.isEmpty())
+        return QString();
+    CodeEditor *editor = currentEditor();
+    return m_plugins.expand(command, editor ? editor->fileName() : QString(), m_projectRoot,
+                            activeInterpreter());
+}
+
+void MainWindow::buildFile(bool thenRun)
+{
+    CodeEditor *editor = currentEditor();
+    if (!editor)
+        return;
+    if (editor->fileName().isEmpty()) {
+        if (!saveCurrentAs() || editor->fileName().isEmpty())
+            return;
+    } else if (editor->document()->isModified() && !saveEditor(editor, editor->fileName())) {
+        return;
+    }
+
+    const LanguageSpec *language = currentLanguage();
+    if (!language) {
+        showStatus(QStringLiteral("No language handles this file. Add a plugin under Tools."));
+        return;
+    }
+    const QString command = commandFor(*language, true);
+    if (command.isEmpty()) {
+        if (thenRun)
+            runProgram();
+        else
+            showStatus(QStringLiteral("%1 has no build command").arg(language->name));
+        return;
+    }
+
+    m_buildThenRun = thenRun;
+    m_bottom->setCurrentWidget(m_outputPage);
+    appendOutput(QStringLiteral("\u25B6 build: %1\n").arg(command));
+    // shortcut: build commands must fit on one line (args are newline separated
+    // in the Rust bridge). Use a script file for anything longer.
+    m_build.run(QStringLiteral("/bin/sh"),
+                QStringList{ QStringLiteral("-c"), command }.join(QLatin1Char('\n')), projectCwd());
+    showStatus(QStringLiteral("Building..."));
+}
+
+void MainWindow::onBuildFinished(int code)
+{
+    appendOutput(code == 0 ? QStringLiteral("\n[build finished]\n")
+                           : QStringLiteral("\n[build failed: exit %1]\n").arg(code),
+                 code != 0);
+    const bool proceed = code == 0 && m_buildThenRun;
+    m_buildThenRun = false;
+    if (proceed)
+        runProgram();
+}
+
+void MainWindow::runProgram()
+{
+    const LanguageSpec *language = currentLanguage();
+    if (!language)
+        return;
+    QString command = commandFor(*language, false);
+    if (command.isEmpty()) {
+        showStatus(QStringLiteral("%1 has no run command").arg(language->name));
+        return;
+    }
+    const QString runArguments = effectiveRunArguments();
+    if (!runArguments.isEmpty())
+        command += QLatin1Char(' ') + runArguments;
+
+    m_bottom->setCurrentWidget(m_outputPage);
+    appendOutput(QStringLiteral("\u25B6 %1\n").arg(command));
+    m_runner.run_shell(command, projectCwd());
+    setRunning(true);
+}
+
+void MainWindow::loadProjectConfig()
+{
+    m_projectLanguages.clear();
+    m_projectLanguage.clear();
+    m_projectRunArguments.clear();
+    if (m_projectRoot.isEmpty())
+        return;
+
+    const QJsonObject object =
+        QJsonDocument::fromJson(m_settings.project_load(m_projectRoot).toUtf8()).object();
+    m_projectLanguage = object.value(QStringLiteral("language")).toString();
+    m_projectRunArguments = object.value(QStringLiteral("runArguments")).toString();
+    const QJsonObject languages = object.value(QStringLiteral("languages")).toObject();
+    for (auto it = languages.constBegin(); it != languages.constEnd(); ++it) {
+        const QJsonObject entry = it.value().toObject();
+        m_projectLanguages.insert(it.key(),
+                                  { entry.value(QStringLiteral("buildCommand")).toString(),
+                                    entry.value(QStringLiteral("runCommand")).toString(),
+                                    entry.value(QStringLiteral("lspServer")).toString() });
+    }
+}
+
+void MainWindow::saveProjectConfig()
+{
+    if (m_projectRoot.isEmpty())
+        return;
+
+    QJsonObject object;
+    object.insert(QStringLiteral("language"), m_projectLanguage);
+    object.insert(QStringLiteral("runArguments"), m_projectRunArguments);
+    QJsonObject languages;
+    for (auto it = m_projectLanguages.constBegin(); it != m_projectLanguages.constEnd(); ++it) {
+        QJsonObject entry;
+        entry.insert(QStringLiteral("buildCommand"), it.value().value(0));
+        entry.insert(QStringLiteral("runCommand"), it.value().value(1));
+        entry.insert(QStringLiteral("lspServer"), it.value().value(2));
+        languages.insert(it.key(), entry);
+    }
+    object.insert(QStringLiteral("languages"), languages);
+    m_settings.project_save(m_projectRoot, QJsonDocument(object).toJson(QJsonDocument::Compact));
+}
+
+void MainWindow::showProjectSettings()
+{
+    if (m_projectRoot.isEmpty()) {
+        showStatus(QStringLiteral("Open a project folder first"), 4000);
+        return;
+    }
+
+    ProjectDialog dialog(m_projectRoot, m_languages, m_settings.project_path(m_projectRoot),
+                         m_projectLanguage, m_projectRunArguments, m_projectLanguages, this);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+
+    m_projectLanguage = dialog.language();
+    m_projectRunArguments = dialog.runArguments();
+    m_projectLanguages = dialog.languageOverrides();
+    saveProjectConfig();
+    showStatus(QStringLiteral("Project settings saved"), 3000);
+}
+
+void MainWindow::closeProject()
+{
+    m_projectRoot.clear();
+    m_projectLanguages.clear();
+    m_projectLanguage.clear();
+    m_projectRunArguments.clear();
+    const QString home = QDir::homePath();
+    m_fsModel->setRootPath(home);
+    m_tree->setRootIndex(m_fsModel->index(home));
+    refreshLanguages();
+    refreshThemes();
+    applyTheme();
+    updateInterpreterLabel();
+    updateWindowTitle();
+    saveSettings();
+    showStatus(QStringLiteral("Project closed"), 3000);
+}
+
+QString MainWindow::effectiveRunArguments() const
+{
+    if (!m_projectRoot.isEmpty())
+        return m_projectRunArguments;
+    return m_runArguments;
+}
+
+void MainWindow::showPlugins()
+{
+    PluginsDialog dialog(pluginReport(), this);
+    connect(&dialog, &PluginsDialog::reloadRequested, this, [this, &dialog] {
+        refreshLanguages();
+        refreshThemes();
+        applyTheme();
+        dialog.setReport(pluginReport());
+    });
+    dialog.exec();
+}
+
+QString MainWindow::pluginReport() const
+{
+    return Languages::report(m_languages, m_pluginDirectories, m_pluginErrors)
+        + QLatin1Char('\n')
+        + Themes::report(m_themes, m_themeDirectories, m_themeErrors);
+}
+
+void MainWindow::showCommandPalette()
+{
+    // Every QAction under the window: menus, toolbar, editor and dialogs.
+    const QList<QAction *> actions = findChildren<QAction *>();
+    CommandPaletteDialog dialog(actions, this);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    if (QAction *action = dialog.selectedAction())
+        action->trigger();
+}
+
+void MainWindow::showAbout()
+{
+    QMessageBox::about(
+        this, QStringLiteral("About Fast IDE"),
+        QStringLiteral("<h3>Fast IDE</h3>"
+                       "<p>A lightweight, fast Python IDE for Linux, with C/C++ and plugin support.</p>"
+                       "<p>Rust owns application state, files and Python execution. "
+                       "Qt 6 Widgets draws the interface, connected through CXX-Qt.</p>"
+                       "<p>Qt %1 &middot; Python: %2</p>")
+            .arg(QString::fromLatin1(qVersion()), activeInterpreter()));
+}

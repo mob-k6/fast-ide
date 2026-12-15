@@ -11,6 +11,9 @@ env:
   RUSTFLAGS: "-D warnings"
   APP_NAME: fast-ide
   APP_VERSION: 0.1.0
+  # Runners have no FUSE; AppImages (linuxdeploy and the Qt plugin it spawns)
+  # must extract themselves instead of mounting.
+  APPIMAGE_EXTRACT_AND_RUN: 1
 
 jobs:
   # ------------------------------------------------------------------
@@ -95,9 +98,11 @@ jobs:
       - name: Check plugin availability
         id: plugin-check
         run: |
-          if [ -s tools/linuxdeploy-plugin-qt ] && [ -x tools/linuxdeploy-plugin-qt ]; then
+          if [ -s tools/linuxdeploy-plugin-qt ] && [ -x tools/linuxdeploy-plugin-qt ] \
+             && tools/linuxdeploy-plugin-qt --plugin-api-version; then
             echo "qt_plugin=available" >> "$GITHUB_OUTPUT"
           else
+            echo "::warning::linuxdeploy-plugin-qt unusable for ${{ matrix.arch }}"
             echo "qt_plugin=missing" >> "$GITHUB_OUTPUT"
           fi
 

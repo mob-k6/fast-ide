@@ -173,6 +173,7 @@ jobs:
             arch: aarch64
             qt_arch: win64_msvc2022_arm64_cross_compiled
             qt_dir: msvc2022_arm64
+            qt_host_arch: win64_msvc2022_64
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -189,6 +190,12 @@ jobs:
           # base package already ships qtbase (Core/Gui/Widgets/Network), qtsvg, qttools
           aqt install-qt windows desktop 6.8.0 ${{ matrix.qt_arch }} `
             --output "$env:RUNNER_TEMP/qt"
+          if ("${{ matrix.qt_host_arch }}" -ne "") {
+            aqt install-qt windows desktop 6.8.0 ${{ matrix.qt_host_arch }} `
+              --output "$env:RUNNER_TEMP/qt"
+            $hostQt = Join-Path $env:RUNNER_TEMP "qt/6.8.0/msvc2022_64"
+            Add-Content -Path $env:GITHUB_ENV -Value "QT_HOST_PATH=$hostQt"
+          }
           $qt = Join-Path $env:RUNNER_TEMP "qt/6.8.0/${{ matrix.qt_dir }}"
           Add-Content -Path $env:GITHUB_ENV -Value "QT_PREFIX=$qt"
 
@@ -207,9 +214,10 @@ jobs:
       - name: Configure (CMake)
         shell: pwsh
         run: |
-          cmake -S . -B build `
-            -DCMAKE_BUILD_TYPE=Release `
-            -DCMAKE_PREFIX_PATH="$env:QT_PREFIX"
+          $cmakeArgs = @("-S", ".", "-B", "build", "-DCMAKE_BUILD_TYPE=Release",
+            "-DCMAKE_PREFIX_PATH=$env:QT_PREFIX")
+          if ($env:QT_HOST_PATH) { $cmakeArgs += "-DQT_HOST_PATH=$env:QT_HOST_PATH" }
+          cmake @cmakeArgs
 
       - name: Build
         shell: pwsh

@@ -28,7 +28,7 @@ jobs:
           - os: ubuntu-24.04
             arch: x86_64
             linuxdeploy_arch: x86_64
-          - os: ubuntu-24.04-arm64
+          - os: ubuntu-24.04-arm
             arch: aarch64
             linuxdeploy_arch: aarch64
     steps:
@@ -94,6 +94,7 @@ jobs:
             "https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-${{ matrix.linuxdeploy_arch }}.AppImage" \
             || { echo "::warning::linuxdeploy-plugin-qt not available for ${{ matrix.linuxdeploy_arch }}"; touch tools/linuxdeploy-plugin-qt; }
           chmod +x tools/linuxdeploy tools/linuxdeploy-plugin-qt 2>/dev/null || true
+          echo "${{ github.workspace }}/tools" >> "$GITHUB_PATH"
 
       - name: Check plugin availability
         id: plugin-check
@@ -108,7 +109,6 @@ jobs:
 
       - name: Bundle into AppDir
         env:
-          PATH: ${{ github.workspace }}/tools:$PATH
           APPDIR: ${{ github.workspace }}/appdir
           ARCH: ${{ matrix.arch }}
         run: |
@@ -129,7 +129,6 @@ jobs:
       - name: Generate AppImage
         id: appimage
         env:
-          PATH: ${{ github.workspace }}/tools:$PATH
           APPDIR: ${{ github.workspace }}/appdir
           ARCH: ${{ matrix.arch }}
         run: |
@@ -170,12 +169,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
+          - os: windows-2022
             arch: x86_64
-            qt_arch: win64_msvc2019_64
-          - os: windows-2022-arm64
+            qt_arch: win64_msvc2022_64
+          - os: windows-11-arm
             arch: aarch64
-            qt_arch: win64_msvc2019_arm64
+            qt_arch: win64_msvc2022_arm64_cross_compiled
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -189,10 +188,9 @@ jobs:
         shell: pwsh
         run: |
           pip install aqtinstall
-          # aqt: host=windows, target=desktop, arch=win64_msvc2019_64|win64_msvc2019_arm64
+          # base package already ships qtbase (Core/Gui/Widgets/Network), qtsvg, qttools
           aqt install-qt windows desktop 6.8.0 ${{ matrix.qt_arch }} `
-            --output "$env:RUNNER_TEMP/qt" `
-            --modules Qt6Base Qt6Tools Qt6Svg Qt6NetworkAuth Qt6ImageFormats
+            --output "$env:RUNNER_TEMP/qt"
           Write-Host "QT_PREFIX=$env:RUNNER_TEMP/qt/6.8.0/${{ matrix.qt_arch }}" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Cache Rust & build output
@@ -221,7 +219,10 @@ jobs:
       - name: Package Windows zip
         shell: pwsh
         run: |
-          Compress-Archive -Path "build/Release/${{ env.APP_NAME }}.exe" `
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item "build/Release/${{ env.APP_NAME }}.exe" dist/
+          & "$env:QT_PREFIX\bin\windeployqt.exe" --release --no-translations "dist/${{ env.APP_NAME }}.exe"
+          Compress-Archive -Path "dist/*" `
             -DestinationPath "${{ env.APP_NAME }}-${{ env.APP_VERSION }}-${{ matrix.arch }}-win.zip"
 
       - name: Upload Windows artifact

@@ -24,18 +24,18 @@ jobs:
             arch: x86_64
             linuxdeploy_arch: x86_64
             kind: linux
-          - os: ubuntu-24.04-arm64
+          - os: ubuntu-24.04-arm
             arch: aarch64
             linuxdeploy_arch: aarch64
             kind: linux
           # Windows — native runners (no cross-compilation)
-          - os: windows-latest
+          - os: windows-2022
             arch: x86_64
-            qt_arch: win64_msvc2019_64
+            qt_arch: win64_msvc2022_64
             kind: windows
-          - os: windows-2022-arm64
+          - os: windows-11-arm
             arch: aarch64
-            qt_arch: win64_msvc2019_arm64
+            qt_arch: win64_msvc2022_arm64_cross_compiled
             kind: windows
     runs-on: ${{ matrix.os }}
     steps:
@@ -64,6 +64,7 @@ jobs:
             "https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-${{ matrix.linuxdeploy_arch }}.AppImage" \
             || { echo "::warning::linuxdeploy-plugin-qt not available for ${{ matrix.linuxdeploy_arch }}"; touch tools/linuxdeploy-plugin-qt; }
           chmod +x tools/linuxdeploy tools/linuxdeploy-plugin-qt 2>/dev/null || true
+          echo "${{ github.workspace }}/tools" >> "$GITHUB_PATH"
 
       - name: Check plugin availability (Linux)
         if: matrix.kind == 'linux'
@@ -83,10 +84,9 @@ jobs:
         shell: pwsh
         run: |
           pip install aqtinstall
-          # aqt: host=windows, target=desktop, arch=win64_msvc2019_64|win64_msvc2019_arm64
+          # base package already ships qtbase (Core/Gui/Widgets/Network), qtsvg, qttools
           aqt install-qt windows desktop 6.8.0 ${{ matrix.qt_arch }} `
-            --output "$env:RUNNER_TEMP/qt" `
-            --modules Qt6Base Qt6Tools Qt6Svg Qt6NetworkAuth Qt6ImageFormats
+            --output "$env:RUNNER_TEMP/qt"
           Write-Host "QT_PREFIX=$env:RUNNER_TEMP/qt/6.8.0/${{ matrix.qt_arch }}" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       # ---------------- Rust ----------------
@@ -129,7 +129,6 @@ jobs:
       - name: Bundle into AppDir (Linux)
         if: matrix.kind == 'linux'
         env:
-          PATH: ${{ github.workspace }}/tools:$PATH
           APPDIR: ${{ github.workspace }}/appdir
         run: |
           if [ "${{ steps.plugin-check.outputs.qt_plugin }}" = "available" ]; then
@@ -149,7 +148,6 @@ jobs:
       - name: Generate AppImage (Linux)
         if: matrix.kind == 'linux'
         env:
-          PATH: ${{ github.workspace }}/tools:$PATH
           APPDIR: ${{ github.workspace }}/appdir
         run: |
           OUTPUT="${{ github.workspace }}/${{ env.APP_NAME }}-${{ env.APP_VERSION }}-${{ matrix.arch }}.AppImage"
@@ -177,7 +175,10 @@ jobs:
         if: matrix.kind == 'windows'
         shell: pwsh
         run: |
-          Compress-Archive -Path "build/Release/${{ env.APP_NAME }}.exe" `
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item "build/Release/${{ env.APP_NAME }}.exe" dist/
+          & "$env:QT_PREFIX\bin\windeployqt.exe" --release --no-translations "dist/${{ env.APP_NAME }}.exe"
+          Compress-Archive -Path "dist/*" `
             -DestinationPath "${{ env.APP_NAME }}-${{ env.APP_VERSION }}-${{ matrix.arch }}-win.zip"
           echo "ZIP_PATH=${{ github.workspace }}/${{ env.APP_NAME }}-${{ env.APP_VERSION }}-${{ matrix.arch }}-win.zip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 

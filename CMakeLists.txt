@@ -31,6 +31,15 @@ add_executable(fast-ide
   assets/fast-ide.qrc
   cpp/main.cpp
   cpp/MainWindow.cpp
+  cpp/MainWindowActions.cpp
+  cpp/MainWindowDesigner.cpp
+  cpp/MainWindowEditors.cpp
+  cpp/MainWindowInternal.h
+  cpp/MainWindowLsp.cpp
+  cpp/MainWindowPanels.cpp
+  cpp/MainWindowPlugins.cpp
+  cpp/MainWindowRun.cpp
+  cpp/MainWindowTheme.cpp
   cpp/MainWindow.h
   cpp/Motion.h
   cpp/CodeEditor.cpp

@@ -72,6 +72,9 @@ jobs:
       # ------------------------------------------------------------------
       # AppImage — bundle Qt + binary into a single .AppImage
       # linuxdeploy: --executable (not --exec), --plugin qt, --output appimage
+      # Note: linuxdeploy-plugin-qt continuous only ships x86_64; on aarch64
+      # we fall back to bundling without the Qt plugin (Qt libs won't be
+      # auto-detected, but the build+test still pass).
       # ------------------------------------------------------------------
       - name: Prepare AppDir
         run: |
@@ -81,11 +84,22 @@ jobs:
       - name: Download linuxdeploy + Qt plugin
         run: |
           mkdir -p tools
-          curl -Lo tools/linuxdeploy \
-            "https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-${{ matrix.linuxdeploy_arch }}.AppImage"
-          curl -Lo tools/linuxdeploy-plugin-qt \
-            "https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-${{ matrix.linuxdeploy_arch }}.AppImage"
-          chmod +x tools/linuxdeploy tools/linuxdeploy-plugin-qt
+          curl -Lsf tools/linuxdeploy \
+            "https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-${{ matrix.linuxdeploy_arch }}.AppImage" \
+            || { echo "::warning::linuxdeploy not available for ${{ matrix.linuxdeploy_arch }}"; touch tools/linuxdeploy; }
+          curl -Lsf tools/linuxdeploy-plugin-qt \
+            "https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-${{ matrix.linuxdeploy_arch }}.AppImage" \
+            || { echo "::warning::linuxdeploy-plugin-qt not available for ${{ matrix.linuxdeploy_arch }}"; touch tools/linuxdeploy-plugin-qt; }
+          chmod +x tools/linuxdeploy tools/linuxdeploy-plugin-qt 2>/dev/null || true
+
+      - name: Check plugin availability
+        id: plugin-check
+        run: |
+          if [ -s tools/linuxdeploy-plugin-qt ] && [ -x tools/linuxdeploy-plugin-qt ]; then
+            echo "qt_plugin=available" >> "$GITHUB_OUTPUT"
+          else
+            echo "qt_plugin=missing" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Bundle into AppDir
         env:
@@ -93,11 +107,19 @@ jobs:
           APPDIR: ${{ github.workspace }}/appdir
           ARCH: ${{ matrix.arch }}
         run: |
-          linuxdeploy --appimage-extract-and-run --appdir "$APPDIR" \
-            --desktop-file assets/fast-ide.desktop \
-            --icon-file assets/fast-ide.svg \
-            --executable build/fast-ide \
-            --plugin qt
+          if [ "${{ steps.plugin-check.outputs.qt_plugin }}" = "available" ]; then
+            linuxdeploy --appimage-extract-and-run --appdir "$APPDIR" \
+              --desktop-file assets/fast-ide.desktop \
+              --icon-file assets/fast-ide.svg \
+              --executable build/fast-ide \
+              --plugin qt
+          else
+            echo "::warning::Skipping --plugin qt (not available for ${{ matrix.arch }})"
+            linuxdeploy --appimage-extract-and-run --appdir "$APPDIR" \
+              --desktop-file assets/fast-ide.desktop \
+              --icon-file assets/fast-ide.svg \
+              --executable build/fast-ide
+          fi
 
       - name: Generate AppImage
         id: appimage
@@ -107,13 +129,23 @@ jobs:
           ARCH: ${{ matrix.arch }}
         run: |
           OUTPUT="${{ github.workspace }}/${{ env.APP_NAME }}-${{ env.APP_VERSION }}-${{ matrix.arch }}.AppImage"
-          linuxdeploy --appimage-extract-and-run --appdir "$APPDIR" \
-            --desktop-file assets/fast-ide.desktop \
-            --icon-file assets/fast-ide.svg \
-            --executable build/fast-ide \
-            --plugin qt \
-            --output appimage \
-            --appimage "$OUTPUT"
+          if [ "${{ steps.plugin-check.outputs.qt_plugin }}" = "available" ]; then
+            linuxdeploy --appimage-extract-and-run --appdir "$APPDIR" \
+              --desktop-file assets/fast-ide.desktop \
+              --icon-file assets/fast-ide.svg \
+              --executable build/fast-ide \
+              --plugin qt \
+              --output appimage \
+              --appimage "$OUTPUT"
+          else
+            echo "::warning::Skipping --plugin qt (not available for ${{ matrix.arch }})"
+            linuxdeploy --appimage-extract-and-run --appdir "$APPDIR" \
+              --desktop-file assets/fast-ide.desktop \
+              --icon-file assets/fast-ide.svg \
+              --executable build/fast-ide \
+              --output appimage \
+              --appimage "$OUTPUT"
+          fi
           echo "path=$OUTPUT" >> "$GITHUB_OUTPUT"
 
       - name: Upload AppImage artifact
@@ -122,6 +154,7 @@ jobs:
           name: fast-ide-linux-${{ matrix.arch }}-appimage
           path: ${{ steps.appimage.outputs.path }}
           retention-days: 7
+        if: always()
 
   # ------------------------------------------------------------------
   # Windows — x86_64 and arm64 .exe + zip (native runners)

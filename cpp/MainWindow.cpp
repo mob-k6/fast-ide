@@ -852,7 +852,7 @@ void MainWindow::createToolBar()
     toolBar->setObjectName(QStringLiteral("MainToolBar"));
     toolBar->setMovable(false);
     toolBar->setFloatable(false);
-    toolBar->setIconSize(QSize(18, 18));
+    toolBar->setIconSize(QSize(16, 16));
     toolBar->setToolButtonStyle(Qt::ToolButtonIconOnly);
 
     // Reuse the menu QAction members: enabled/checked state cannot desync.
@@ -874,8 +874,8 @@ void MainWindow::createActivityBar()
     bar->setObjectName(QStringLiteral("ActivityBar"));
     bar->setMovable(false);
     bar->setFloatable(false);
-    bar->setFixedWidth(48);
-    bar->setIconSize(QSize(22, 22));
+    bar->setFixedWidth(44);
+    bar->setIconSize(QSize(20, 20));
     bar->setToolButtonStyle(Qt::ToolButtonIconOnly);
     addToolBar(Qt::LeftToolBarArea, bar);
 
@@ -987,7 +987,7 @@ void MainWindow::createExplorer()
     m_tree->setIconSize(QSize(16, 16));
     m_tree->setUniformRowHeights(true);
     m_tree->setAlternatingRowColors(false);
-    m_tree->setIndentation(16);
+    m_tree->setIndentation(14);
     m_tree->setContextMenuPolicy(Qt::CustomContextMenu);
 
     // Shared by the header buttons and the context menu below.
@@ -1103,8 +1103,9 @@ void MainWindow::createExplorer()
     containerLayout->setSpacing(0);
 
     auto *header = new QWidget(container);
+    header->setObjectName(QStringLiteral("ExplorerHeader"));
     auto *headerLayout = new QHBoxLayout(header);
-    headerLayout->setContentsMargins(8, 4, 4, 4);
+    headerLayout->setContentsMargins(8, 2, 4, 2);
     headerLayout->setSpacing(2);
     m_explorerTitle = new QLabel(QStringLiteral("NO PROJECT"), header);
     m_explorerTitle->setObjectName(QStringLiteral("ExplorerTitle"));
@@ -1137,6 +1138,8 @@ void MainWindow::createExplorer()
 
     m_explorerDock = new QDockWidget(QStringLiteral("Explorer"), this);
     m_explorerDock->setObjectName(QStringLiteral("ExplorerDock"));
+    // The custom header above the tree replaces the dock title bar.
+    m_explorerDock->setTitleBarWidget(new QWidget(m_explorerDock));
     m_explorerDock->setWindowIcon(Icons::get({ QStringLiteral("folder") }, QStyle::SP_DirIcon));
     m_explorerDock->setFeatures(QDockWidget::DockWidgetClosable | QDockWidget::DockWidgetMovable);
     m_explorerDock->setWidget(container);
@@ -1234,6 +1237,8 @@ void MainWindow::createBottomPanel()
 
     m_panelDock = new QDockWidget(QStringLiteral("Panel"), this);
     m_panelDock->setObjectName(QStringLiteral("PanelDock"));
+    // The Output/Problems/Terminal tabs act as the panel's title.
+    m_panelDock->setTitleBarWidget(new QWidget(m_panelDock));
     m_panelDock->setWidget(m_bottom);
     m_panelDock->setMinimumHeight(120);
     addDockWidget(Qt::BottomDockWidgetArea, m_panelDock);
@@ -1546,7 +1551,7 @@ CodeEditor *MainWindow::createEditor(const QString &path, const QString &text)
     pageLayout->setSpacing(0);
     auto *breadcrumbBar = new QWidget(page);
     breadcrumbBar->setObjectName(QStringLiteral("BreadcrumbBar"));
-    breadcrumbBar->setFixedHeight(28);
+    breadcrumbBar->setFixedHeight(24);
     auto *breadcrumbLayout = new QHBoxLayout(breadcrumbBar);
     breadcrumbLayout->setContentsMargins(0, 0, 0, 0);
     auto *breadcrumbLabel = new QLabel(breadcrumbBar);

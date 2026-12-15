@@ -22,6 +22,11 @@ struct EditorColors
     QColor selfName;
     QColor operatorColor;
     QColor bracketMatch;
+    QColor searchHighlight;
+    QColor diagnosticError;
+    QColor diagnosticWarning;
+    QColor diagnosticInfo;
+    QColor gutterActiveText; // current-line number; defaults to text
 };
 
 // A theme is plain data: UI palette plus editor colours. Built-ins and
@@ -40,6 +45,19 @@ struct ThemeSpec
     QColor scrollbar;
     QColor codeBackground;
     QColor codeForeground;
+    QColor surface;
+    QColor mutedForeground;
+    QColor accentForeground;
+    QColor success;
+    QColor warning;
+    QColor error;
+    // UI-overhaul tokens (§3.2): seeded from fallback() for old themes.
+    QColor sidebarBackground;
+    QColor panelBackground;
+    QColor statusBackground;
+    QColor statusForeground;
+    QColor focusRing;
+    QColor danger; // alias of error (kept in sync by Themes::derive)
     EditorColors editor;
     QString manifest;
 };
@@ -50,4 +68,5 @@ QPalette palette(const ThemeSpec &theme);
 QString styleSheet(const ThemeSpec &theme);
 EditorColors editorColors(const ThemeSpec &theme);
 QString monoFontFamily();
+QString uiFontFamily();
 } // namespace Theme

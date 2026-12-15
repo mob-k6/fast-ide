@@ -3,6 +3,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QCheckBox>
+#include <QCryptographicHash>
 #include <QCursor>
 #include <QCloseEvent>
 #include <QDir>
@@ -34,7 +35,10 @@
 #include <QTabWidget>
 #include <QTextBlock>
 #include <QTextCursor>
+#include <QEasingCurve>
+#include <QPropertyAnimation>
 #include <QTimer>
+#include <QToolButton>
 #include <QToolTip>
 #include <QUrl>
 #include <QToolBar>
@@ -47,6 +51,7 @@
 #include "CodeEditor.h"
 #include "Dialogs.h"
 #include "Icons.h"
+#include "Motion.h"
 #include "Theme.h"
 
 namespace
@@ -54,6 +59,12 @@ namespace
 QString displayPath(const QString &path)
 {
     return QDir::toNativeSeparators(path);
+}
+
+// Editor pages are wrapped (breadcrumb + editor); unwrap here.
+CodeEditor *editorIn(QWidget *page)
+{
+    return page ? page->findChild<CodeEditor *>() : nullptr;
 }
 
 QKeySequence shortcut(const char *text)
@@ -145,6 +156,7 @@ MainWindow::MainWindow(QWidget *parent)
     loadSettings();
 
     m_tabs = new QTabWidget(this);
+    m_tabs->setObjectName(QStringLiteral("EditorTabs"));
     m_tabs->setDocumentMode(true);
     m_tabs->setMovable(true);
     m_tabs->setTabsClosable(true);
@@ -161,6 +173,7 @@ MainWindow::MainWindow(QWidget *parent)
     createToolBar();
     createExplorer();
     createBottomPanel();
+    createActivityBar();
     createStatusBar();
     createFindBar();
 
@@ -240,6 +253,7 @@ MainWindow::MainWindow(QWidget *parent)
         m_lspRunning = false;
         m_lspLanguageId.clear();
         m_lspOpenDocs.clear();
+        updateLspStatus();
     });
 
     m_net = new QNetworkAccessManager(this);
@@ -310,6 +324,7 @@ QJsonObject MainWindow::settingsObject() const
     object.insert(QStringLiteral("recent"), QJsonArray::fromStringList(m_recentProjects));
     object.insert(QStringLiteral("interpreter"), m_interpreter);
     object.insert(QStringLiteral("marketplaceIndex"), m_marketplaceIndex);
+    object.insert(QStringLiteral("animationsEnabled"), m_animationsEnabled);
 
     QJsonObject languageOverrides;
     for (auto it = m_languageOverrides.constBegin(); it != m_languageOverrides.constEnd(); ++it) {
@@ -345,6 +360,7 @@ void MainWindow::loadSettings()
     m_wordWrap = object.value(QStringLiteral("wordWrap")).toBool(false);
     m_interpreter = object.value(QStringLiteral("interpreter")).toString();
     m_marketplaceIndex = object.value(QStringLiteral("marketplaceIndex")).toString();
+    m_animationsEnabled = object.value(QStringLiteral("animationsEnabled")).toBool(true);
     m_recentProjects = [&object] {
         QStringList list;
         for (const QJsonValue &value : object.value(QStringLiteral("recent")).toArray())
@@ -372,22 +388,31 @@ void MainWindow::saveSettings()
 
 void MainWindow::createActions()
 {
-    // File
-    auto *newAction = new QAction(QStringLiteral("&New File"), this);
-    newAction->setShortcut(QKeySequence::New);
-    connect(newAction, &QAction::triggered, this, &MainWindow::newFile);
+    // File (promoted to members so toolbar/activity share these actions)
+    m_newAction = new QAction(Icons::get({ QStringLiteral("document-new") }, QStyle::SP_FileIcon),
+                              QStringLiteral("&New File"), this);
+    m_newAction->setShortcut(QKeySequence::New);
+    m_newAction->setToolTip(QStringLiteral("New File (%1)").arg(m_newAction->shortcut().toString()));
+    connect(m_newAction, &QAction::triggered, this, &MainWindow::newFile);
+    auto *newAction = m_newAction;
 
-    auto *openAction = new QAction(QStringLiteral("&Open File..."), this);
-    openAction->setShortcut(QKeySequence::Open);
-    connect(openAction, &QAction::triggered, this, &MainWindow::openFileDialog);
+    m_openAction = new QAction(Icons::get({ QStringLiteral("document-open") }, QStyle::SP_DirOpenIcon),
+                               QStringLiteral("&Open File..."), this);
+    m_openAction->setShortcut(QKeySequence::Open);
+    m_openAction->setToolTip(QStringLiteral("Open File (%1)").arg(m_openAction->shortcut().toString()));
+    connect(m_openAction, &QAction::triggered, this, &MainWindow::openFileDialog);
+    auto *openAction = m_openAction;
 
     auto *openFolderAction = new QAction(QStringLiteral("Open &Folder..."), this);
     openFolderAction->setShortcut(shortcut("Ctrl+Shift+O"));
     connect(openFolderAction, &QAction::triggered, this, &MainWindow::openProjectDialog);
 
-    auto *saveAction = new QAction(QStringLiteral("&Save"), this);
-    saveAction->setShortcut(QKeySequence::Save);
-    connect(saveAction, &QAction::triggered, this, &MainWindow::saveCurrent);
+    m_saveAction = new QAction(Icons::get({ QStringLiteral("document-save") }, QStyle::SP_DialogSaveButton),
+                               QStringLiteral("&Save"), this);
+    m_saveAction->setShortcut(QKeySequence::Save);
+    m_saveAction->setToolTip(QStringLiteral("Save (%1)").arg(m_saveAction->shortcut().toString()));
+    connect(m_saveAction, &QAction::triggered, this, &MainWindow::saveCurrent);
+    auto *saveAction = m_saveAction;
 
     auto *saveAsAction = new QAction(QStringLiteral("Save &As..."), this);
     saveAsAction->setShortcut(QKeySequence::SaveAs);
@@ -438,17 +463,20 @@ void MainWindow::createActions()
             editor->paste();
     });
 
-    auto *findAction = new QAction(QStringLiteral("&Find..."), this);
-    findAction->setShortcut(QKeySequence::Find);
-    connect(findAction, &QAction::triggered, this, [this] { focusFind(false); });
+    m_findAction = new QAction(Icons::get({ QStringLiteral("edit-find") }, QStyle::SP_FileDialogContentsView),
+                               QStringLiteral("&Find..."), this);
+    m_findAction->setShortcut(QKeySequence::Find);
+    connect(m_findAction, &QAction::triggered, this, [this] { focusFind(false); });
+    auto *findAction = m_findAction;
 
     auto *replaceAction = new QAction(QStringLiteral("&Replace..."), this);
     replaceAction->setShortcut(QKeySequence::Replace);
     connect(replaceAction, &QAction::triggered, this, [this] { focusFind(true); });
 
-    auto *findInFilesAction = new QAction(QStringLiteral("Find in &Files..."), this);
-    findInFilesAction->setShortcut(shortcut("Ctrl+Shift+F"));
-    connect(findInFilesAction, &QAction::triggered, this, &MainWindow::findInProject);
+    m_findInFilesAction = new QAction(QStringLiteral("Find in &Files..."), this);
+    m_findInFilesAction->setShortcut(shortcut("Ctrl+Shift+F"));
+    connect(m_findInFilesAction, &QAction::triggered, this, &MainWindow::findInProject);
+    auto *findInFilesAction = m_findInFilesAction;
 
     auto *gotoAction = new QAction(QStringLiteral("&Go to Line..."), this);
     gotoAction->setShortcut(shortcut("Ctrl+G"));
@@ -493,12 +521,16 @@ void MainWindow::createActions()
     });
 
     // Run
-    m_runAction = new QAction(QStringLiteral("&Run File"), this);
+    m_runAction = new QAction(Icons::get({ QStringLiteral("media-playback-start") }, QStyle::SP_MediaPlay),
+                              QStringLiteral("&Run File"), this);
     m_runAction->setShortcut(shortcut("F5"));
+    m_runAction->setToolTip(QStringLiteral("Run File (F5)"));
     connect(m_runAction, &QAction::triggered, this, &MainWindow::runFile);
 
-    m_stopAction = new QAction(QStringLiteral("&Stop"), this);
+    m_stopAction = new QAction(Icons::get({ QStringLiteral("media-playback-stop") }, QStyle::SP_MediaStop),
+                               QStringLiteral("&Stop"), this);
     m_stopAction->setShortcut(shortcut("Shift+F5"));
+    m_stopAction->setToolTip(QStringLiteral("Stop (Shift+F5)"));
     m_stopAction->setEnabled(false);
     connect(m_stopAction, &QAction::triggered, this, &MainWindow::stopProgram);
 
@@ -507,9 +539,13 @@ void MainWindow::createActions()
     runSelectionAction->setShortcut(shortcut("Ctrl+Return"));
     connect(runSelectionAction, &QAction::triggered, this, &MainWindow::runSelection);
 
-    auto *buildAction = new QAction(QStringLiteral("&Build"), this);
-    buildAction->setShortcut(shortcut("Ctrl+Shift+B"));
-    connect(buildAction, &QAction::triggered, this, [this] { buildFile(false); });
+    m_buildAction = new QAction(
+        Icons::get({ QStringLiteral("applications-engineering") }, QStyle::SP_DialogApplyButton),
+        QStringLiteral("&Build"), this);
+    m_buildAction->setShortcut(shortcut("Ctrl+Shift+B"));
+    m_buildAction->setToolTip(QStringLiteral("Build (Ctrl+Shift+B)"));
+    connect(m_buildAction, &QAction::triggered, this, [this] { buildFile(false); });
+    auto *buildAction = m_buildAction;
 
     auto *buildRunAction = new QAction(QStringLiteral("Build and R&un"), this);
     buildRunAction->setShortcut(shortcut("Ctrl+F5"));
@@ -539,15 +575,22 @@ void MainWindow::createActions()
     connect(clearOutputAction, &QAction::triggered, this, &MainWindow::clearOutput);
 
     // Tools
-    auto *settingsAction = new QAction(QStringLiteral("Editor &Settings..."), this);
-    settingsAction->setShortcut(shortcut("Ctrl+,"));
-    connect(settingsAction, &QAction::triggered, this, &MainWindow::showEditorSettings);
+    m_settingsAction = new QAction(
+        Icons::get({ QStringLiteral("configure"), QStringLiteral("preferences-system") },
+                   QStyle::SP_FileDialogDetailedView),
+        QStringLiteral("Editor &Settings..."), this);
+    m_settingsAction->setShortcut(shortcut("Ctrl+,"));
+    connect(m_settingsAction, &QAction::triggered, this, &MainWindow::showEditorSettings);
+    auto *settingsAction = m_settingsAction;
 
     auto *envAction = new QAction(QStringLiteral("Python &Environments..."), this);
     envAction->setShortcut(shortcut("Ctrl+Alt+E"));
     connect(envAction, &QAction::triggered, this, &MainWindow::showEnvironments);
 
-    auto *lintAction = new QAction(QStringLiteral("Ruff: &Lint Current File"), this);
+    auto *lintAction = new QAction(
+        Icons::get({ QStringLiteral("tools-check-spelling"), QStringLiteral("emblem-important") },
+                   QStyle::SP_DialogApplyButton),
+        QStringLiteral("Ruff: &Lint Current File"), this);
     m_lintAction = lintAction;
     lintAction->setShortcut(shortcut("Ctrl+Shift+L"));
     connect(lintAction, &QAction::triggered, this, &MainWindow::lintWithRuff);
@@ -570,8 +613,12 @@ void MainWindow::createActions()
         new QAction(QStringLiteral("&Install LSP Server for Current Language"), this);
     connect(installLspAction, &QAction::triggered, this, &MainWindow::installLspForCurrent);
 
-    auto *marketplaceAction = new QAction(QStringLiteral("Plugin &Marketplace..."), this);
-    connect(marketplaceAction, &QAction::triggered, this, &MainWindow::showMarketplace);
+    m_marketplaceAction = new QAction(
+        Icons::get({ QStringLiteral("application-x-extension"), QStringLiteral("puzzle-piece") },
+                   QStyle::SP_FileIcon),
+        QStringLiteral("Plugin &Marketplace..."), this);
+    connect(m_marketplaceAction, &QAction::triggered, this, &MainWindow::showMarketplace);
+    auto *marketplaceAction = m_marketplaceAction;
 
     auto *pluginsAction = new QAction(QStringLiteral("Languages && &Plugins..."), this);
     connect(pluginsAction, &QAction::triggered, this, &MainWindow::showPlugins);
@@ -587,23 +634,41 @@ void MainWindow::createActions()
         saveSettings();
     });
 
+    m_animationsAction = new QAction(QStringLiteral("&Animations"), this);
+    m_animationsAction->setCheckable(true);
+    m_animationsAction->setChecked(m_animationsEnabled);
+    m_animationsAction->setToolTip(QStringLiteral("Fade and slide interface animations (respects reduced-motion preference)"));
+    connect(m_animationsAction, &QAction::toggled, this, [this](bool on) {
+        m_animationsEnabled = on;
+        saveSettings();
+    });
+    auto *animationsAction = m_animationsAction;
+
     auto *paletteAction = new QAction(QStringLiteral("Command &Palette..."), this);
     paletteAction->setShortcut(shortcut("Ctrl+Shift+P"));
     connect(paletteAction, &QAction::triggered, this, &MainWindow::showCommandPalette);
 
-    auto *explorerAction = new QAction(QStringLiteral("Toggle &Explorer"), this);
-    explorerAction->setShortcut(shortcut("Ctrl+B"));
-    connect(explorerAction, &QAction::triggered, this, [this] {
-        if (auto *dock = findChild<QDockWidget *>(QStringLiteral("ExplorerDock")))
-            dock->setVisible(!dock->isVisible());
-    });
+    m_explorerAction = new QAction(
+        Icons::get({ QStringLiteral("folder-open"), QStringLiteral("folder") }, QStyle::SP_DirOpenIcon),
+        QStringLiteral("Toggle &Explorer"), this);
+    m_explorerAction->setShortcut(shortcut("Ctrl+B"));
+    m_explorerAction->setCheckable(true);
+    m_explorerAction->setChecked(true);
+    m_explorerAction->setToolTip(QStringLiteral("Toggle Explorer (Ctrl+B)"));
+    connect(m_explorerAction, &QAction::triggered, this,
+            [this](bool on) { setDockVisible(m_explorerDock, on); });
+    auto *explorerAction = m_explorerAction;
 
-    auto *panelAction = new QAction(QStringLiteral("Toggle &Panel"), this);
-    panelAction->setShortcut(shortcut("Ctrl+Shift+J"));
-    connect(panelAction, &QAction::triggered, this, [this] {
-        if (auto *dock = findChild<QDockWidget *>(QStringLiteral("PanelDock")))
-            dock->setVisible(!dock->isVisible());
-    });
+    m_panelAction = new QAction(
+        Icons::get({ QStringLiteral("utilities-terminal") }, QStyle::SP_FileDialogDetailedView),
+        QStringLiteral("Toggle &Panel"), this);
+    m_panelAction->setShortcut(shortcut("Ctrl+Shift+J"));
+    m_panelAction->setCheckable(true);
+    m_panelAction->setChecked(true);
+    m_panelAction->setToolTip(QStringLiteral("Toggle Panel (Ctrl+Shift+J)"));
+    connect(m_panelAction, &QAction::triggered, this,
+            [this](bool on) { setDockVisible(m_panelDock, on); });
+    auto *panelAction = m_panelAction;
 
     auto *aboutAction = new QAction(QStringLiteral("&About Fast IDE"), this);
     connect(aboutAction, &QAction::triggered, this, &MainWindow::showAbout);
@@ -666,6 +731,7 @@ void MainWindow::createActions()
     viewMenu->addAction(explorerAction);
     viewMenu->addAction(panelAction);
     viewMenu->addAction(wrapAction);
+    viewMenu->addAction(animationsAction);
     viewMenu->addMenu(m_themeMenu);
     viewMenu->addAction(settingsAction);
 
@@ -694,35 +760,110 @@ void MainWindow::createToolBar()
     auto *toolBar = addToolBar(QStringLiteral("Main"));
     toolBar->setObjectName(QStringLiteral("MainToolBar"));
     toolBar->setMovable(false);
-    toolBar->setIconSize(QSize(16, 16));
-    toolBar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    toolBar->setFloatable(false);
+    toolBar->setIconSize(QSize(18, 18));
+    toolBar->setToolButtonStyle(Qt::ToolButtonIconOnly);
 
-    auto addAction = [toolBar, this](const QString &text, const QIcon &icon, auto slot) {
-        auto *action = new QAction(icon, text, toolBar);
-        connect(action, &QAction::triggered, this, slot);
-        toolBar->addAction(action);
-    };
-    addAction(QStringLiteral("New"), Icons::get({ QStringLiteral("document-new") }, QStyle::SP_FileIcon),
-              &MainWindow::newFile);
-    addAction(QStringLiteral("Open"), Icons::get({ QStringLiteral("document-open") }, QStyle::SP_DirOpenIcon),
-              &MainWindow::openFileDialog);
-    addAction(QStringLiteral("Save"), Icons::get({ QStringLiteral("document-save") }, QStyle::SP_DialogSaveButton),
-              &MainWindow::saveCurrent);
+    // Reuse the menu QAction members: enabled/checked state cannot desync.
+    toolBar->addAction(m_newAction);
+    toolBar->addAction(m_openAction);
+    toolBar->addAction(m_saveAction);
     toolBar->addSeparator();
-    addAction(QStringLiteral("Run"), Icons::get({ QStringLiteral("media-playback-start") }, QStyle::SP_MediaPlay),
-              &MainWindow::runFile);
-    addAction(QStringLiteral("Build"),
-              Icons::get({ QStringLiteral("applications-engineering") }, QStyle::SP_DialogApplyButton),
-              [this] { buildFile(false); });
-    addAction(QStringLiteral("Stop"), Icons::get({ QStringLiteral("media-playback-stop") }, QStyle::SP_MediaStop),
-              &MainWindow::stopProgram);
+    toolBar->addAction(m_runAction);
+    toolBar->addAction(m_buildAction);
+    toolBar->addAction(m_stopAction);
     toolBar->addSeparator();
-    addAction(QStringLiteral("Find"), Icons::get({ QStringLiteral("edit-find") }, QStyle::SP_FileDialogContentsView),
-              [this] { focusFind(false); });
-    addAction(QStringLiteral("Lint"),
-              Icons::get({ QStringLiteral("tools-check-spelling"), QStringLiteral("emblem-important") },
-                         QStyle::SP_DialogApplyButton),
-              &MainWindow::lintWithRuff);
+    toolBar->addAction(m_findAction);
+    toolBar->addAction(m_lintAction);
+}
+
+void MainWindow::createActivityBar()
+{
+    auto *bar = new QToolBar(QStringLiteral("Activity"), this);
+    bar->setObjectName(QStringLiteral("ActivityBar"));
+    bar->setMovable(false);
+    bar->setFloatable(false);
+    bar->setFixedWidth(48);
+    bar->setIconSize(QSize(22, 22));
+    bar->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    addToolBar(Qt::LeftToolBarArea, bar);
+
+    bar->addAction(m_explorerAction);
+    bar->addAction(m_findInFilesAction);
+    bar->addAction(m_runAction);
+    bar->addAction(m_marketplaceAction);
+    bar->addAction(m_panelAction);
+    auto *spacer = new QWidget(bar);
+    spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    bar->addWidget(spacer); // pushes Settings to the bottom
+    bar->addAction(m_settingsAction);
+}
+
+void MainWindow::setDockVisible(QDockWidget *dock, bool visible)
+{
+    if (!dock)
+        return;
+    const bool horizontal = dock == m_explorerDock;
+    QPointer<QPropertyAnimation> &anim = horizontal ? m_explorerAnim : m_panelAnim;
+    if (anim) { // stop-and-snap: never strand a half-size dock
+        QPropertyAnimation *running = anim.data();
+        anim.clear();
+        running->stop(); // DeleteWhenStopped disposes of it
+        dock->setMaximumWidth(QWIDGETSIZE_MAX);
+        dock->setMaximumHeight(QWIDGETSIZE_MAX);
+    }
+    if (dock->isVisible() == visible)
+        return;
+    if (!visible) {
+        if (horizontal && dock->width() > 0)
+            m_explorerWidthSaved = dock->width();
+        if (!horizontal && dock->height() > 0)
+            m_panelHeightSaved = dock->height();
+        dock->hide();
+        return;
+    }
+    dock->show();
+    // Spike (§6 A1/A2): animate the show only. If the dock splitter ignores
+    // maximumWidth/Height the panel simply appears instantly (harmless);
+    // hiding stays instant so there is never a delayed-vanish lag.
+    if (motionMs(180) <= 0)
+        return;
+    const int target = horizontal ? qMax(200, m_explorerWidthSaved) : qMax(120, m_panelHeightSaved);
+    const QByteArray property = horizontal ? QByteArrayLiteral("maximumWidth")
+                                           : QByteArrayLiteral("maximumHeight");
+    if (horizontal)
+        dock->setMaximumWidth(0);
+    else
+        dock->setMaximumHeight(0);
+    auto *animation = new QPropertyAnimation(dock, property, dock);
+    animation->setDuration(motionMs(180));
+    animation->setEasingCurve(QEasingCurve::OutCubic);
+    animation->setStartValue(0);
+    animation->setEndValue(target);
+    anim = animation;
+    connect(animation, &QPropertyAnimation::finished, this, [dock, animation] {
+        dock->setMaximumWidth(QWIDGETSIZE_MAX);
+        dock->setMaximumHeight(QWIDGETSIZE_MAX);
+        animation->deleteLater();
+    });
+    animation->start(QAbstractAnimation::DeleteWhenStopped);
+}
+
+void MainWindow::clearPanelPage()
+{
+    if (!m_bottom)
+        return;
+    if (m_bottom->currentWidget() == m_outputPage) {
+        clearOutput();
+    } else if (m_bottom->currentWidget() == m_problemsPage) {
+        m_toolProblems.clear();
+        renderProblems();
+    } else if (m_bottom->currentWidget() == m_consolePage) {
+        if (m_console)
+            m_console->clear();
+        if (m_consoleInput)
+            m_consoleInput->clear();
+    }
 }
 
 void MainWindow::openPath(const QString &path)
@@ -740,6 +881,7 @@ void MainWindow::openPath(const QString &path)
 void MainWindow::createExplorer()
 {
     m_fsModel = new QFileSystemModel(this);
+    m_fsModel->setIconProvider(new Icons::FileIconProvider());
     m_fsModel->setRootPath(QDir::homePath());
     m_fsModel->setFilter(QDir::AllEntries | QDir::NoDotAndDotDot);
 
@@ -751,8 +893,38 @@ void MainWindow::createExplorer()
         m_tree->hideColumn(column);
     m_tree->setRootIndex(m_fsModel->index(QDir::homePath()));
     m_tree->setAnimated(true);
-    m_tree->setIndentation(14);
+    m_tree->setIconSize(QSize(16, 16));
+    m_tree->setUniformRowHeights(true);
+    m_tree->setAlternatingRowColors(false);
+    m_tree->setIndentation(16);
     m_tree->setContextMenuPolicy(Qt::CustomContextMenu);
+
+    // Shared by the header buttons and the context menu below.
+    auto createFileIn = [this](const QString &baseDir) {
+        bool ok = false;
+        const QString name = QInputDialog::getText(this, QStringLiteral("New File"),
+                                                   QStringLiteral("File name:"), QLineEdit::Normal,
+                                                   QStringLiteral("script.py"), &ok);
+        if (ok && !name.trimmed().isEmpty()) {
+            const QString path = baseDir + QLatin1Char('/') + name.trimmed();
+            const QString error = m_workspace.create_file(path);
+            if (!error.isEmpty())
+                QMessageBox::warning(this, QStringLiteral("New File"), error);
+            else if (path.endsWith(QStringLiteral(".py")))
+                openFile(path);
+        }
+    };
+    auto createFolderIn = [this](const QString &baseDir) {
+        bool ok = false;
+        const QString name = QInputDialog::getText(this, QStringLiteral("New Folder"),
+                                                   QStringLiteral("Folder name:"), QLineEdit::Normal,
+                                                   QStringLiteral("package"), &ok);
+        if (ok && !name.trimmed().isEmpty()) {
+            const QString error = m_workspace.create_dir(baseDir + QLatin1Char('/') + name.trimmed());
+            if (!error.isEmpty())
+                QMessageBox::warning(this, QStringLiteral("New Folder"), error);
+        }
+    };
 
     connect(m_tree, &QTreeView::doubleClicked, this, [this](const QModelIndex &index) {
         const QFileInfo info = m_fsModel->fileInfo(index);
@@ -763,7 +935,8 @@ void MainWindow::createExplorer()
         }
     });
 
-    connect(m_tree, &QTreeView::customContextMenuRequested, this, [this](const QPoint &position) {
+    connect(m_tree, &QTreeView::customContextMenuRequested, this,
+            [this, createFileIn, createFolderIn](const QPoint &position) {
         const QModelIndex index = m_tree->indexAt(position);
         QFileInfo info = index.isValid() ? m_fsModel->fileInfo(index) : QFileInfo(m_projectRoot);
         const QString baseDir = info.isDir() ? info.absoluteFilePath() : info.absolutePath();
@@ -801,31 +974,11 @@ void MainWindow::createExplorer()
             return;
         }
         if (chosen == newFile) {
-            bool ok = false;
-            const QString name = QInputDialog::getText(this, QStringLiteral("New File"),
-                                                       QStringLiteral("File name:"), QLineEdit::Normal,
-                                                       QStringLiteral("script.py"), &ok);
-            if (ok && !name.trimmed().isEmpty()) {
-                const QString path = baseDir + QLatin1Char('/') + name.trimmed();
-                const QString error = m_workspace.create_file(path);
-                if (!error.isEmpty()) {
-                    QMessageBox::warning(this, QStringLiteral("New File"), error);
-                } else if (path.endsWith(QStringLiteral(".py"))) {
-                    openFile(path);
-                }
-            }
+            createFileIn(baseDir);
             return;
         }
         if (chosen == newFolder) {
-            bool ok = false;
-            const QString name = QInputDialog::getText(this, QStringLiteral("New Folder"),
-                                                       QStringLiteral("Folder name:"), QLineEdit::Normal,
-                                                       QStringLiteral("package"), &ok);
-            if (ok && !name.trimmed().isEmpty()) {
-                const QString error = m_workspace.create_dir(baseDir + QLatin1Char('/') + name.trimmed());
-                if (!error.isEmpty())
-                    QMessageBox::warning(this, QStringLiteral("New Folder"), error);
-            }
+            createFolderIn(baseDir);
             return;
         }
         if (chosen == rename) {
@@ -853,12 +1006,58 @@ void MainWindow::createExplorer()
         }
     });
 
-    auto *dock = new QDockWidget(QStringLiteral("Explorer"), this);
-    dock->setObjectName(QStringLiteral("ExplorerDock"));
-    dock->setWindowIcon(Icons::get({ QStringLiteral("folder") }, QStyle::SP_DirIcon));
-    dock->setWidget(m_tree);
-    dock->setMinimumWidth(180);
-    addDockWidget(Qt::LeftDockWidgetArea, dock);
+    auto *container = new QWidget(this);
+    auto *containerLayout = new QVBoxLayout(container);
+    containerLayout->setContentsMargins(0, 0, 0, 0);
+    containerLayout->setSpacing(0);
+
+    auto *header = new QWidget(container);
+    auto *headerLayout = new QHBoxLayout(header);
+    headerLayout->setContentsMargins(8, 4, 4, 4);
+    headerLayout->setSpacing(2);
+    m_explorerTitle = new QLabel(QStringLiteral("NO PROJECT"), header);
+    m_explorerTitle->setObjectName(QStringLiteral("ExplorerTitle"));
+    headerLayout->addWidget(m_explorerTitle, 1);
+    auto *newFileButton = new QToolButton(header);
+    newFileButton->setIcon(Icons::get({ QStringLiteral("document-new") }, QStyle::SP_FileIcon));
+    newFileButton->setIconSize(QSize(16, 16));
+    newFileButton->setToolTip(QStringLiteral("New File"));
+    connect(newFileButton, &QToolButton::clicked, this,
+            [this, createFileIn] { createFileIn(projectCwd()); });
+    auto *newFolderButton = new QToolButton(header);
+    newFolderButton->setIcon(Icons::get({ QStringLiteral("folder-new") }, QStyle::SP_DirIcon));
+    newFolderButton->setIconSize(QSize(16, 16));
+    newFolderButton->setToolTip(QStringLiteral("New Folder"));
+    connect(newFolderButton, &QToolButton::clicked, this,
+            [this, createFolderIn] { createFolderIn(projectCwd()); });
+    auto *collapseButton = new QToolButton(header);
+    collapseButton->setIcon(Icons::get({ QStringLiteral("view-collapse-all") }, QStyle::SP_FileDialogDetailedView));
+    collapseButton->setIconSize(QSize(16, 16));
+    collapseButton->setToolTip(QStringLiteral("Collapse All"));
+    connect(collapseButton, &QToolButton::clicked, this, [this] {
+        if (m_tree)
+            m_tree->collapseAll();
+    });
+    headerLayout->addWidget(newFileButton);
+    headerLayout->addWidget(newFolderButton);
+    headerLayout->addWidget(collapseButton);
+    containerLayout->addWidget(header);
+    containerLayout->addWidget(m_tree, 1);
+
+    m_explorerDock = new QDockWidget(QStringLiteral("Explorer"), this);
+    m_explorerDock->setObjectName(QStringLiteral("ExplorerDock"));
+    m_explorerDock->setWindowIcon(Icons::get({ QStringLiteral("folder") }, QStyle::SP_DirIcon));
+    m_explorerDock->setFeatures(QDockWidget::DockWidgetClosable | QDockWidget::DockWidgetMovable);
+    m_explorerDock->setWidget(container);
+    m_explorerDock->setMinimumWidth(200);
+    addDockWidget(Qt::LeftDockWidgetArea, m_explorerDock);
+    connect(m_explorerDock, &QDockWidget::visibilityChanged, this, [this](bool visible) {
+        if (m_explorerAction) {
+            m_explorerAction->blockSignals(true);
+            m_explorerAction->setChecked(visible);
+            m_explorerAction->blockSignals(false);
+        }
+    });
 }
 
 void MainWindow::createBottomPanel()
@@ -907,6 +1106,7 @@ void MainWindow::createBottomPanel()
     m_consolePage = consolePage;
 
     m_bottom = new QTabWidget(this);
+    m_bottom->setObjectName(QStringLiteral("BottomPanel"));
     m_bottom->setDocumentMode(true);
     m_bottom->addTab(m_outputPage, Icons::get({ QStringLiteral("utilities-terminal") },
                                               QStyle::SP_FileDialogDetailedView),
@@ -918,26 +1118,80 @@ void MainWindow::createBottomPanel()
                                                QStyle::SP_ComputerIcon),
                      QStringLiteral("Terminal"));
 
-    auto *dock = new QDockWidget(QStringLiteral("Panel"), this);
-    dock->setObjectName(QStringLiteral("PanelDock"));
-    dock->setWidget(m_bottom);
-    dock->setMinimumHeight(120);
-    addDockWidget(Qt::BottomDockWidgetArea, dock);
+    connect(m_bottom, &QTabWidget::currentChanged, this, [this](int index) {
+        if (QWidget *page = m_bottom->widget(index))
+            Motion::fadeIn(page, motionMs(140));
+    });
+
+    auto *corner = new QWidget(m_bottom);
+    auto *cornerLayout = new QHBoxLayout(corner);
+    cornerLayout->setContentsMargins(0, 0, 0, 0);
+    cornerLayout->setSpacing(2);
+    auto *clearButton = new QToolButton(corner);
+    clearButton->setIcon(Icons::get({ QStringLiteral("edit-clear") }, QStyle::SP_DialogResetButton));
+    clearButton->setIconSize(QSize(16, 16));
+    clearButton->setToolTip(QStringLiteral("Clear current panel page"));
+    connect(clearButton, &QToolButton::clicked, this, &MainWindow::clearPanelPage);
+    auto *closeButton = new QToolButton(corner);
+    closeButton->setIcon(Icons::get({ QStringLiteral("window-close") }, QStyle::SP_DialogCloseButton));
+    closeButton->setIconSize(QSize(16, 16));
+    closeButton->setToolTip(QStringLiteral("Close Panel"));
+    connect(closeButton, &QToolButton::clicked, this, [this] { setDockVisible(m_panelDock, false); });
+    cornerLayout->addWidget(clearButton);
+    cornerLayout->addWidget(closeButton);
+    m_bottom->setCornerWidget(corner, Qt::TopRightCorner);
+
+    m_panelDock = new QDockWidget(QStringLiteral("Panel"), this);
+    m_panelDock->setObjectName(QStringLiteral("PanelDock"));
+    m_panelDock->setWidget(m_bottom);
+    m_panelDock->setMinimumHeight(120);
+    addDockWidget(Qt::BottomDockWidgetArea, m_panelDock);
+    connect(m_panelDock, &QDockWidget::visibilityChanged, this, [this](bool visible) {
+        if (m_panelAction) {
+            m_panelAction->blockSignals(true);
+            m_panelAction->setChecked(visible);
+            m_panelAction->blockSignals(false);
+        }
+    });
 }
 
 void MainWindow::createStatusBar()
 {
     m_positionLabel = new QLabel(QStringLiteral("Ln 1, Col 1"), this);
+    m_positionLabel->setObjectName(QStringLiteral("StatusPosition"));
+    m_languageLabel = new QLabel(this);
+    m_languageLabel->setObjectName(QStringLiteral("StatusLanguage"));
     m_stateLabel = new QLabel(QStringLiteral("Ready"), this);
-    m_interpreterLabel = new QLabel(QStringLiteral("no interpreter"), this);
-    m_interpreterLabel->setToolTip(QStringLiteral("Click to choose a Python environment"));
-    m_interpreterLabel->setCursor(Qt::PointingHandCursor);
+    m_stateLabel->setObjectName(QStringLiteral("StatusState"));
+    m_lspLabel = new QLabel(QStringLiteral("LSP"), this);
+    m_lspLabel->setObjectName(QStringLiteral("StatusLsp"));
+    m_lspLabel->setProperty("running", false);
+    m_lspLabel->setToolTip(QStringLiteral("Language server: not running"));
+
+    m_problemsButton = new QToolButton(this);
+    m_problemsButton->setObjectName(QStringLiteral("StatusProblems"));
+    m_problemsButton->setText(QStringLiteral("Problems: 0"));
+    m_problemsButton->setToolTip(QStringLiteral("Show Problems panel"));
+    m_problemsButton->setAutoRaise(true);
+    connect(m_problemsButton, &QToolButton::clicked, this, [this] {
+        setDockVisible(m_panelDock, true);
+        if (m_bottom && m_problemsPage)
+            m_bottom->setCurrentWidget(m_problemsPage);
+    });
+
+    m_interpreterButton = new QToolButton(this);
+    m_interpreterButton->setObjectName(QStringLiteral("InterpreterButton"));
+    m_interpreterButton->setText(QStringLiteral("no interpreter"));
+    m_interpreterButton->setToolTip(QStringLiteral("Click to choose a Python environment"));
+    m_interpreterButton->setAutoRaise(true);
+    connect(m_interpreterButton, &QToolButton::clicked, this, &MainWindow::showEnvironments);
 
     statusBar()->addWidget(m_positionLabel);
+    statusBar()->addWidget(m_languageLabel);
     statusBar()->addWidget(m_stateLabel);
-    statusBar()->addPermanentWidget(m_interpreterLabel);
-
-    connect(m_interpreterLabel, &QLabel::linkActivated, this, &MainWindow::showEnvironments);
+    statusBar()->addPermanentWidget(m_problemsButton);
+    statusBar()->addPermanentWidget(m_lspLabel);
+    statusBar()->addPermanentWidget(m_interpreterButton);
 
     m_statusTimer = new QTimer(this);
     m_statusTimer->setSingleShot(true);
@@ -946,12 +1200,40 @@ void MainWindow::createStatusBar()
     });
 }
 
+int MainWindow::problemsCount() const
+{
+    int count = 0;
+    for (auto it = m_diagnostics.constBegin(); it != m_diagnostics.constEnd(); ++it)
+        count += it.value().size();
+    for (const QString &line : m_toolProblems.split(QLatin1Char('\n'))) {
+        const QString trimmed = line.trimmed();
+        // Banner lines added by runTool/onToolFinished are not problems.
+        if (trimmed.isEmpty() || trimmed.startsWith(QChar(0x25B6))
+            || trimmed.startsWith(QChar(0x2713)) || trimmed.startsWith(QChar(0x2717)))
+            continue;
+        ++count;
+    }
+    return count;
+}
+
+void MainWindow::updateLspStatus()
+{
+    if (!m_lspLabel)
+        return;
+    m_lspLabel->setProperty("running", m_lspRunning);
+    m_lspLabel->style()->polish(m_lspLabel);
+    m_lspLabel->setToolTip(m_lspRunning
+                               ? QStringLiteral("Language server: %1").arg(m_lspLanguageId)
+                               : QStringLiteral("Language server: not running"));
+}
+
 void MainWindow::showStatus(const QString &text, int ms)
 {
     // Status bar temporary messages overlap the permanent labels, so reuse one.
     if (!m_stateLabel)
         return;
     m_stateLabel->setText(text);
+    Motion::fadeIn(m_stateLabel, motionMs(160));
     m_statusTimer->start(ms);
 }
 
@@ -1011,14 +1293,14 @@ void MainWindow::createFindBar()
 
 CodeEditor *MainWindow::currentEditor() const
 {
-    return qobject_cast<CodeEditor *>(m_tabs->currentWidget());
+    return editorIn(m_tabs->currentWidget());
 }
 
 CodeEditor *MainWindow::editorForPath(const QString &path) const
 {
     const QString canonical = QFileInfo(path).canonicalFilePath();
     for (int index = 0; index < m_tabs->count(); ++index) {
-        auto *editor = qobject_cast<CodeEditor *>(m_tabs->widget(index));
+        auto *editor = editorIn(m_tabs->widget(index));
         if (editor && !editor->fileName().isEmpty()
             && QFileInfo(editor->fileName()).canonicalFilePath() == canonical)
             return editor;
@@ -1062,7 +1344,23 @@ CodeEditor *MainWindow::createEditor(const QString &path, const QString &text)
         m_hoverTimer->start();
     });
 
-    const int index = m_tabs->addTab(editor, editor->displayName());
+    auto *page = new QWidget(m_tabs);
+    page->setObjectName(QStringLiteral("EditorPage"));
+    auto *pageLayout = new QVBoxLayout(page);
+    pageLayout->setContentsMargins(0, 0, 0, 0);
+    pageLayout->setSpacing(0);
+    auto *breadcrumbBar = new QWidget(page);
+    breadcrumbBar->setObjectName(QStringLiteral("BreadcrumbBar"));
+    breadcrumbBar->setFixedHeight(22);
+    auto *breadcrumbLayout = new QHBoxLayout(breadcrumbBar);
+    breadcrumbLayout->setContentsMargins(0, 0, 0, 0);
+    auto *breadcrumbLabel = new QLabel(breadcrumbBar);
+    breadcrumbLabel->setObjectName(QStringLiteral("BreadcrumbLabel"));
+    breadcrumbLayout->addWidget(breadcrumbLabel);
+    pageLayout->addWidget(breadcrumbBar);
+    pageLayout->addWidget(editor, 1);
+
+    const int index = m_tabs->addTab(page, editor->displayName());
     m_tabs->setCurrentIndex(index);
     ensureLspServer();
     editor->setFocus();
@@ -1074,7 +1372,8 @@ CodeEditor *MainWindow::createEditor(const QString &path, const QString &text)
 void MainWindow::updateTabTitles()
 {
     for (int index = 0; index < m_tabs->count(); ++index) {
-        auto *editor = qobject_cast<CodeEditor *>(m_tabs->widget(index));
+        QWidget *page = m_tabs->widget(index);
+        auto *editor = editorIn(page);
         if (!editor)
             continue;
         const bool modified = editor->document()->isModified();
@@ -1083,7 +1382,25 @@ void MainWindow::updateTabTitles()
         m_tabs->setTabToolTip(index, editor->fileName().isEmpty()
                                          ? QStringLiteral("Unsaved file")
                                          : displayPath(editor->fileName()));
+        updateBreadcrumb(page, editor);
     }
+}
+
+void MainWindow::updateBreadcrumb(QWidget *page, CodeEditor *editor)
+{
+    auto *label = page ? page->findChild<QLabel *>(QStringLiteral("BreadcrumbLabel")) : nullptr;
+    if (!label || !editor)
+        return;
+    const QString path = editor->fileName();
+    if (path.isEmpty()) {
+        label->setText(QStringLiteral("Untitled"));
+        return;
+    }
+    QString shown = path;
+    if (!m_projectRoot.isEmpty() && path.startsWith(m_projectRoot + QLatin1Char('/')))
+        shown = QDir(m_projectRoot).relativeFilePath(path);
+    label->setText(shown.split(QLatin1Char('/')).join(QStringLiteral(" \u203A ")));
+    label->setToolTip(displayPath(path));
 }
 
 void MainWindow::updateWindowTitle()
@@ -1104,14 +1421,14 @@ void MainWindow::updatePositionLabel(int line, int column)
 
 void MainWindow::updateInterpreterLabel()
 {
-    if (!m_interpreterLabel)
+    if (!m_interpreterButton)
         return;
     const QString interpreter = activeInterpreter();
-    m_interpreterLabel->setText(interpreter.isEmpty()
-                                    ? QStringLiteral("<a href=\"#\">no interpreter</a>")
-                                    : QStringLiteral("<a href=\"#\">%1</a>").arg(QFileInfo(interpreter).fileName()));
-    m_interpreterLabel->setTextFormat(Qt::RichText);
-    m_interpreterLabel->setToolTip(interpreter);
+    m_interpreterButton->setText(interpreter.isEmpty() ? QStringLiteral("no interpreter")
+                                                      : QFileInfo(interpreter).fileName());
+    m_interpreterButton->setToolTip(interpreter.isEmpty()
+                                        ? QStringLiteral("Click to choose a Python environment")
+                                        : interpreter);
 }
 
 QStringList MainWindow::knownInterpreters() const
@@ -1152,7 +1469,7 @@ void MainWindow::openFileDialog()
 bool MainWindow::openFile(const QString &path)
 {
     if (auto *existing = editorForPath(path)) {
-        m_tabs->setCurrentWidget(existing);
+        m_tabs->setCurrentWidget(existing->parentWidget());
         return true;
     }
     if (!m_workspace.path_exists(path)) {
@@ -1178,6 +1495,8 @@ void MainWindow::setProject(const QString &root)
     m_projectRoot = QDir::cleanPath(root);
     m_fsModel->setRootPath(m_projectRoot);
     m_tree->setRootIndex(m_fsModel->index(m_projectRoot));
+    if (m_explorerTitle)
+        m_explorerTitle->setText(QFileInfo(m_projectRoot).fileName().toUpper());
     addRecentProject(m_projectRoot);
 
     const QString remembered = m_projectInterpreters.value(m_projectRoot);
@@ -1263,7 +1582,7 @@ bool MainWindow::maybeClose(CodeEditor *editor)
 {
     if (!editor->document()->isModified())
         return true;
-    m_tabs->setCurrentWidget(editor);
+    m_tabs->setCurrentWidget(editor->parentWidget());
     const auto reply = QMessageBox::question(
         this, QStringLiteral("Unsaved Changes"),
         QStringLiteral("%1 has unsaved changes. Save before closing?").arg(editor->displayName()),
@@ -1280,7 +1599,7 @@ bool MainWindow::maybeClose(CodeEditor *editor)
 
 void MainWindow::closeTab(int index)
 {
-    auto *editor = qobject_cast<CodeEditor *>(m_tabs->widget(index));
+    auto *editor = editorIn(m_tabs->widget(index));
     if (!editor)
         return;
     if (!maybeClose(editor))
@@ -1291,8 +1610,9 @@ void MainWindow::closeTab(int index)
     }
     if (m_diagnostics.remove(editor->fileName()) > 0)
         renderProblems();
+    QWidget *page = m_tabs->widget(index);
     m_tabs->removeTab(index);
-    editor->deleteLater();
+    page->deleteLater(); // editor is a child of the page
     if (m_tabs->count() == 0)
         updateWindowTitle();
 }
@@ -1300,13 +1620,14 @@ void MainWindow::closeTab(int index)
 bool MainWindow::closeAll()
 {
     while (m_tabs->count() > 0) {
-        auto *editor = qobject_cast<CodeEditor *>(m_tabs->widget(0));
+        auto *editor = editorIn(m_tabs->widget(0));
         if (!editor)
             break;
         if (!maybeClose(editor))
             return false;
+        QWidget *page = m_tabs->widget(0);
         m_tabs->removeTab(0);
-        editor->deleteLater();
+        page->deleteLater();
     }
     return true;
 }
@@ -1511,8 +1832,12 @@ void MainWindow::updateLanguageActions()
         m_typeCheckAction->setEnabled(python);
     if (m_consoleStartAction && !m_terminalIsPython)
         m_consoleStartAction->setEnabled(python);
-    if (m_interpreterLabel)
-        m_interpreterLabel->setVisible(python);
+    if (m_interpreterButton)
+        m_interpreterButton->setVisible(python);
+    if (m_languageLabel) {
+        const LanguageSpec *language = currentLanguage();
+        m_languageLabel->setText(language ? language->name : QString());
+    }
     ensureLspServer();
 }
 
@@ -1545,7 +1870,7 @@ void MainWindow::showEditorSettings()
 {
     SettingsDialog dialog(m_fontFamily, m_fontSize, m_tabWidth, m_useSpaces, m_wordWrap, m_themes,
                           m_themeId, m_themeDirectories, m_languages, m_languageOverrides,
-                          currentTheme(), this);
+                          currentTheme(), m_animationsEnabled, this);
     // Live preview: palette edits and theme switches apply immediately;
     // cancelling restores the theme that was active before the dialog.
     connect(&dialog, &SettingsDialog::paletteEdited, this,
@@ -1561,6 +1886,9 @@ void MainWindow::showEditorSettings()
     m_tabWidth = dialog.tabWidth();
     m_useSpaces = dialog.useSpaces();
     m_wordWrap = dialog.wordWrap();
+    m_animationsEnabled = dialog.animationsEnabled();
+    if (m_animationsAction)
+        m_animationsAction->setChecked(m_animationsEnabled);
 
     if (dialog.paletteChanged()) {
         // Editing a built-in colours a copy, so the original stays intact.
@@ -1586,7 +1914,7 @@ void MainWindow::showEditorSettings()
 void MainWindow::applyEditorSettings()
 {
     for (int index = 0; index < m_tabs->count(); ++index) {
-        auto *editor = qobject_cast<CodeEditor *>(m_tabs->widget(index));
+        auto *editor = editorIn(m_tabs->widget(index));
         if (!editor)
             continue;
         editor->setTabWidth(m_tabWidth);
@@ -1594,6 +1922,20 @@ void MainWindow::applyEditorSettings()
         editor->setEditorFont(m_fontFamily, m_fontSize);
         editor->applyWordWrap(m_wordWrap);
     }
+    // Panel mono follows the editor size (§3.1), not a hardcoded 10pt.
+    QFont panelMono(m_fontFamily);
+    panelMono.setPointSize(qMax(8, m_fontSize - 1));
+    panelMono.setStyleHint(QFont::Monospace);
+    if (m_output)
+        m_output->setFont(panelMono);
+    if (m_problems)
+        m_problems->setFont(panelMono);
+    if (m_console)
+        m_console->setFont(panelMono);
+    if (m_consolePrompt)
+        m_consolePrompt->setFont(panelMono);
+    if (m_consoleInput)
+        m_consoleInput->setFont(panelMono);
 }
 
 void MainWindow::applyTheme()
@@ -1604,6 +1946,7 @@ void MainWindow::applyTheme()
     }();
     Q_UNUSED(kFusion)
 
+    qApp->setFont(QFont(Theme::uiFontFamily(), 9));
     applyThemeSpec(currentTheme());
     rebuildThemeMenu();
 }
@@ -1620,7 +1963,7 @@ void MainWindow::applyThemeSpec(const ThemeSpec &theme)
 
     const EditorColors colors = Theme::editorColors(theme);
     for (int index = 0; index < m_tabs->count(); ++index) {
-        if (auto *editor = qobject_cast<CodeEditor *>(m_tabs->widget(index)))
+        if (auto *editor = editorIn(m_tabs->widget(index)))
             editor->setColors(colors);
     }
 }
@@ -1648,6 +1991,7 @@ void MainWindow::setTheme(const QString &id)
     m_themeId = id;
     applyTheme();
     saveSettings();
+    Motion::fadeIn(m_tabs, motionMs(200));
 }
 
 void MainWindow::rebuildThemeMenu()
@@ -1673,7 +2017,10 @@ void MainWindow::rebuildThemeMenu()
 
 void MainWindow::focusFind(bool replace)
 {
-    m_findBar->show();
+    if (!m_findBar->isVisible()) {
+        m_findBar->show();
+        Motion::fadeIn(m_findBar, motionMs(160));
+    }
     if (replace)
         m_replaceEdit->setFocus();
     else
@@ -1859,6 +2206,7 @@ void MainWindow::stopLspServer()
     m_lspRunning = false;
     m_lspLanguageId.clear();
     m_lspOpenDocs.clear();
+    updateLspStatus();
 }
 
 void MainWindow::ensureLspServer()
@@ -1883,7 +2231,7 @@ void MainWindow::ensureLspServer()
 
     auto openMatchingDocs = [this, language] {
         for (int index = 0; index < m_tabs->count(); ++index) {
-            auto *tab = qobject_cast<CodeEditor *>(m_tabs->widget(index));
+            auto *tab = editorIn(m_tabs->widget(index));
             if (!tab || tab->fileName().isEmpty())
                 continue;
             const LanguageSpec *tabLanguage = Languages::forFile(m_languages, tab->fileName());
@@ -1902,7 +2250,11 @@ void MainWindow::ensureLspServer()
     }
 
     const QString program = command.split(QLatin1Char(' '), Qt::SkipEmptyParts).value(0);
-    if (program.isEmpty() || QStandardPaths::findExecutable(program).isEmpty()) {
+    // Installed servers are absolute paths; findExecutable only searches PATH
+    // for bare names, so check absolute/relative paths explicitly first.
+    const bool found = QFileInfo(program).isExecutable()
+                       || !QStandardPaths::findExecutable(program).isEmpty();
+    if (program.isEmpty() || !found) {
         const bool isDefault = command == Languages::defaultLspServer(language->id);
         if (isDefault && !m_lspInstallAttempted.contains(language->id)) {
             m_lspInstallAttempted.insert(language->id);
@@ -1926,6 +2278,7 @@ void MainWindow::ensureLspServer()
     m_lsp.start(command, root);
     m_lspRunning = true;
     m_lspLanguageId = language->id;
+    updateLspStatus();
     openMatchingDocs();
     showStatus(QStringLiteral("LSP: %1").arg(program), 3000);
 }
@@ -1956,6 +2309,16 @@ void MainWindow::renderProblems()
     }
     m_problems->setPlainText(text);
     m_problems->moveCursor(QTextCursor::End);
+
+    const int count = problemsCount();
+    if (m_bottom && m_problemsPage) {
+        const int index = m_bottom->indexOf(m_problemsPage);
+        if (index >= 0)
+            m_bottom->setTabText(index, count > 0 ? QStringLiteral("Problems (%1)").arg(count)
+                                                 : QStringLiteral("Problems"));
+    }
+    if (m_problemsButton)
+        m_problemsButton->setText(QStringLiteral("Problems: %1").arg(count));
 }
 
 void MainWindow::onLspDiagnostics(const QString &path, const QString &json)
@@ -2280,13 +2643,22 @@ void MainWindow::showMarketplace()
         for (const QString &file : files)
             installed.append(file);
     }
+    // Themes installed through the marketplace live in the user themes folder.
+    const QStringList themeDirs = m_themeDirectories.isEmpty()
+        ? QStringList{ m_plugins.user_theme_dir() }
+        : m_themeDirectories;
+    for (const QString &dir : themeDirs) {
+        const QStringList files = QDir(dir).entryList({ QStringLiteral("*.json") }, QDir::Files);
+        for (const QString &file : files)
+            installed.append(file);
+    }
 
     MarketplaceDialog dialog(installed, m_marketplaceIndex, this);
     m_marketplace = &dialog;
     connect(&dialog, &MarketplaceDialog::installRequested, this,
             [this](const QString &name, const QString &kind, const QString &url,
-                   const QString &fileName, const QString &payload) {
-                installMarketplaceEntry(name, kind, url, fileName, payload);
+                   const QString &fileName, const QString &payload, const QString &sha256) {
+                installMarketplaceEntry(name, kind, url, fileName, payload, sha256);
             });
 
     if (!m_marketplaceIndex.isEmpty()) {
@@ -2311,46 +2683,132 @@ void MainWindow::showMarketplace()
 }
 
 void MainWindow::installMarketplaceEntry(const QString &name, const QString &kind, const QString &url,
-                                         const QString &fileName, const QString &payload)
+                                         const QString &fileName, const QString &payload,
+                                         const QString &sha256)
 {
-    Q_UNUSED(kind)
-    const QString dir = m_plugins.user_plugin_dir();
+    // Remote index entries are untrusted: never let a file name escape the
+    // target folder, and never install native code without explicit consent.
+    const QString safeName = QFileInfo(fileName).fileName();
+    if (safeName.isEmpty() || safeName == QLatin1String(".") || safeName == QLatin1String("..")) {
+        showStatus(QStringLiteral("Plugin \"%1\" has an invalid file name").arg(name), 4000);
+        return;
+    }
+    const bool isTheme = kind == QLatin1String("theme");
+    const QString dir = isTheme ? m_plugins.user_theme_dir() : m_plugins.user_plugin_dir();
     QDir().mkpath(dir);
-    const QString target = dir + QLatin1Char('/') + fileName;
+    const QString target = dir + QLatin1Char('/') + safeName;
 
-    auto done = [this, name, target, fileName](bool ok) {
+    if (safeName.endsWith(QStringLiteral(".so"))
+        && QMessageBox::warning(
+               this, QStringLiteral("Install native plugin?"),
+               QStringLiteral("\"%1\" is a native shared library. It will run inside Fast IDE "
+                              "with your user permissions and cannot be sandboxed.\n\nInstall it anyway?")
+                   .arg(name),
+               QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel)
+            != QMessageBox::Yes) {
+        showStatus(QStringLiteral("Plugin install cancelled: %1").arg(name), 4000);
+        return;
+    }
+
+    auto validPayload = [this, name, safeName](const QByteArray &data) {
+        if (safeName.endsWith(QStringLiteral(".so"))) {
+            if (data.size() < 4 || data.at(0) != '\x7f' || data.at(1) != 'E' || data.at(2) != 'L'
+                || data.at(3) != 'F') {
+                appendOutput(QStringLiteral("Refusing non-ELF .so for \"%1\"; nothing written.\n").arg(name),
+                             true);
+                return false;
+            }
+        } else if (!QJsonDocument::fromJson(data).isObject()) {
+            appendOutput(QStringLiteral("Refusing invalid JSON for \"%1\"; nothing written.\n").arg(name),
+                         true);
+            return false;
+        }
+        return true;
+    };
+
+    auto verify = [this, name, sha256](const QByteArray &data) {
+        if (sha256.isEmpty())
+            return true;
+        const QString actual =
+            QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex());
+        if (actual.compare(sha256, Qt::CaseInsensitive) != 0) {
+            appendOutput(QStringLiteral("SHA-256 mismatch for \"%1\" (expected %2, got %3); refusing to install.\n")
+                             .arg(name, sha256.left(12), actual.left(12)),
+                         true);
+            return false;
+        }
+        return true;
+    };
+
+    auto done = [this, name, target, safeName, isTheme](bool ok) {
+        if (m_marketplace)
+            m_marketplace->setInstallProgress(-1);
         if (ok) {
             appendOutput(QStringLiteral("Installed plugin \"%1\" -> %2\n").arg(name, displayPath(target)));
             refreshLanguages();
+            if (isTheme) {
+                refreshThemes();
+                applyTheme();
+            }
             showStatus(QStringLiteral("Plugin installed: %1").arg(name), 4000);
             if (m_marketplace)
-                m_marketplace->setInstalled(fileName);
+                m_marketplace->setInstalled(safeName);
         } else {
             showStatus(QStringLiteral("Plugin install failed: %1").arg(name), 4000);
         }
     };
 
     if (!payload.isEmpty()) {
+        const QByteArray data = payload.toUtf8();
+        if (!verify(data) || !validPayload(data)) {
+            done(false);
+            return;
+        }
         QFile file(target);
-        done(file.open(QIODevice::WriteOnly) && file.write(payload.toUtf8()) >= 0);
+        done(file.open(QIODevice::WriteOnly) && file.write(data) == data.size());
         return;
     }
     if (url.isEmpty()) {
         showStatus(QStringLiteral("Plugin \"%1\" has no download URL").arg(name), 4000);
         return;
     }
+    if (!url.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive)) {
+        appendOutput(QStringLiteral("Refusing non-HTTPS download for \"%1\": %2\n").arg(name, url), true);
+        done(false);
+        return;
+    }
     appendOutput(QStringLiteral("Downloading plugin \"%1\" ...\n").arg(name));
     m_bottom->setCurrentWidget(m_outputPage);
     QNetworkReply *reply = m_net->get(QNetworkRequest(QUrl(url)));
-    connect(reply, &QNetworkReply::finished, this, [this, reply, target, done] {
+    connect(reply, &QNetworkReply::downloadProgress, this,
+            [this, reply](qint64 received, qint64 total) {
+                if (received > 50 * 1024 * 1024) {
+                    reply->abort();
+                    return;
+                }
+                if (m_marketplace && total > 0)
+                    m_marketplace->setInstallProgress(
+                        static_cast<int>(received * 100 / total));
+            });
+    connect(reply, &QNetworkReply::finished, this, [this, reply, target, done, verify, validPayload] {
         reply->deleteLater();
         if (reply->error() != QNetworkReply::NoError) {
             appendOutput(QStringLiteral("Download failed: %1\n").arg(reply->errorString()), true);
             done(false);
             return;
         }
+        const QByteArray data = reply->readAll();
+        if (data.size() > 50 * 1024 * 1024) {
+            appendOutput(QStringLiteral("Download too large for \"%1\"; refusing.\n").arg(target), true);
+            done(false);
+            return;
+        }
+        if (!verify(data) || !validPayload(data)) {
+            done(false);
+            return;
+        }
         QFile file(target);
-        done(file.open(QIODevice::WriteOnly) && file.write(reply->readAll()) >= 0);
+        done(file.open(QIODevice::WriteOnly) && file.write(data) == data.size());
     });
 }
 
@@ -2386,7 +2844,7 @@ void MainWindow::refreshLanguages()
     m_languages = Languages::parse(m_plugins.languages(m_projectRoot), &m_pluginDirectories,
                                    &m_pluginErrors);
     for (int index = 0; index < m_tabs->count(); ++index) {
-        auto *editor = qobject_cast<CodeEditor *>(m_tabs->widget(index));
+        auto *editor = editorIn(m_tabs->widget(index));
         if (!editor)
             continue;
         if (const LanguageSpec *language = Languages::forFile(m_languages, editor->fileName()))
@@ -2552,6 +3010,8 @@ void MainWindow::closeProject()
     const QString home = QDir::homePath();
     m_fsModel->setRootPath(home);
     m_tree->setRootIndex(m_fsModel->index(home));
+    if (m_explorerTitle)
+        m_explorerTitle->setText(QStringLiteral("NO PROJECT"));
     refreshLanguages();
     refreshThemes();
     applyTheme();

@@ -28,6 +28,9 @@ class QLabel;
 class QLineEdit;
 class QMenu;
 class QPlainTextEdit;
+class QDockWidget;
+class QPropertyAnimation;
+class QToolButton;
 class QNetworkAccessManager;
 class QProcess;
 class QTabWidget;
@@ -52,6 +55,7 @@ private:
     void createActions();
     void createMenus();
     void createToolBar();
+    void createActivityBar();
     void createExplorer();
     void createBottomPanel();
     void createStatusBar();
@@ -115,7 +119,9 @@ private:
     void showPlugins();
     void showMarketplace();
     void installMarketplaceEntry(const QString &name, const QString &kind, const QString &url,
-                                 const QString &fileName, const QString &payload);
+                                 const QString &fileName, const QString &payload,
+                                 const QString &sha256);
+    int motionMs(int durationMs) const { return m_animationsEnabled ? durationMs : 0; }
     QString pluginReport() const;
     void showStatus(const QString &text, int ms = 3000);
 
@@ -147,7 +153,12 @@ private:
     void addRecentProject(const QString &root);
     void updateRecentMenu();
     void updateTabTitles();
+    void updateBreadcrumb(QWidget *page, CodeEditor *editor);
     void updateWindowTitle();
+    void updateLspStatus();
+    int problemsCount() const;
+    void setDockVisible(QDockWidget *dock, bool visible);
+    void clearPanelPage();
     void updatePositionLabel(int line, int column);
     void updateInterpreterLabel();
     void focusFind(bool replace);
@@ -196,8 +207,18 @@ private:
     QAction *m_replaceAction = nullptr;
     QAction *m_replaceAllAction = nullptr;
     QLabel *m_positionLabel = nullptr;
-    QLabel *m_interpreterLabel = nullptr;
+    QLabel *m_languageLabel = nullptr;
+    QLabel *m_lspLabel = nullptr;
+    QToolButton *m_interpreterButton = nullptr;
+    QToolButton *m_problemsButton = nullptr;
     QLabel *m_stateLabel = nullptr;
+    QLabel *m_explorerTitle = nullptr;
+    QDockWidget *m_explorerDock = nullptr;
+    QDockWidget *m_panelDock = nullptr;
+    QPointer<QPropertyAnimation> m_explorerAnim;
+    QPointer<QPropertyAnimation> m_panelAnim;
+    int m_explorerWidthSaved = 260;
+    int m_panelHeightSaved = 190;
     QMenu *m_recentMenu = nullptr;
     QMenu *m_themeMenu = nullptr;
     QAction *m_runAction = nullptr;
@@ -210,6 +231,17 @@ private:
     QAction *m_lintAction = nullptr;
     QAction *m_formatAction = nullptr;
     QAction *m_typeCheckAction = nullptr;
+    QAction *m_newAction = nullptr;
+    QAction *m_openAction = nullptr;
+    QAction *m_saveAction = nullptr;
+    QAction *m_buildAction = nullptr;
+    QAction *m_findAction = nullptr;
+    QAction *m_findInFilesAction = nullptr;
+    QAction *m_settingsAction = nullptr;
+    QAction *m_marketplaceAction = nullptr;
+    QAction *m_explorerAction = nullptr;
+    QAction *m_panelAction = nullptr;
+    QAction *m_animationsAction = nullptr;
     QLabel *m_consolePrompt = nullptr;
     bool m_terminalIsPython = false;
     QAction *m_foldAction = nullptr;
@@ -254,6 +286,7 @@ private:
     int m_hoverColumn = -1;
     ToolPurpose m_toolPurpose = ToolPurpose::None;
     bool m_dark = true;
+    bool m_animationsEnabled = true;
     QString m_fontFamily;
     int m_fontSize = 11;
     int m_tabWidth = 4;

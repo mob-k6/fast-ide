@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QPlainTextEdit>
+#include <QHash>
 #include <QSet>
 #include <QStringList>
 
@@ -87,6 +88,7 @@ private:
     LanguageSpec m_language;
     QSet<int> m_foldedBlocks;
     QList<LspDiagnostic> m_diagnostics;
+    QHash<int, int> m_diagnosticLines; // line -> worst severity (1=error, 2=warning)
     int m_hoverLine = -1;
     int m_hoverColumn = -1;
     QString m_searchText;

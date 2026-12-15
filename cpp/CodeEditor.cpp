@@ -110,6 +110,13 @@ void CodeEditor::setEditorFont(const QString &family, int pointSize)
     editorFont.setStyleHint(QFont::Monospace);
     setFont(editorFont);
     setTabStopDistance(fontMetrics().horizontalAdvance(QLatin1Char(' ')) * m_tabWidth);
+    // Airier line height, applied once per font change (not per keystroke).
+    for (QTextBlock block = document()->begin(); block.isValid(); block = block.next()) {
+        QTextBlockFormat format = block.blockFormat();
+        format.setLineHeight(125, QTextBlockFormat::ProportionalHeight);
+        QTextCursor cursor(block);
+        cursor.setBlockFormat(format);
+    }
     updateGutterWidth();
 }
 
@@ -135,7 +142,7 @@ void CodeEditor::setFileName(const QString &fileName)
 int CodeEditor::gutterWidth() const
 {
     const int digits = QString::number(qMax(1, blockCount())).length();
-    return foldMarkerWidth() + 10 + fontMetrics().horizontalAdvance(QLatin1Char('9')) * digits;
+    return foldMarkerWidth() + 14 + fontMetrics().horizontalAdvance(QLatin1Char('9')) * digits;
 }
 
 int CodeEditor::indentationOf(const QTextBlock &block) const
@@ -252,6 +259,16 @@ void CodeEditor::goToPosition(int line, int column)
 void CodeEditor::setDiagnostics(const QList<LspDiagnostic> &diagnostics)
 {
     m_diagnostics = diagnostics;
+    m_diagnosticLines.clear();
+    for (const LspDiagnostic &diagnostic : diagnostics) {
+        if (diagnostic.severity != 1 && diagnostic.severity != 2)
+            continue;
+        const int line = qMax(0, diagnostic.startLine);
+        const int worst = m_diagnosticLines.value(line, diagnostic.severity);
+        m_diagnosticLines.insert(line, qMin(worst, diagnostic.severity));
+    }
+    if (m_lineNumberArea)
+        m_lineNumberArea->update();
     refreshHighlights();
 }
 
@@ -357,7 +374,8 @@ void CodeEditor::refreshHighlights()
         int matches = 0;
         while (!match.isNull() && matches < 1000) {
             QTextEdit::ExtraSelection selection;
-            selection.format.setBackground(m_colors.selection);
+            selection.format.setBackground(
+                m_colors.searchHighlight.isValid() ? m_colors.searchHighlight : m_colors.selection);
             selection.format.setForeground(m_colors.text);
             selection.cursor = match;
             selections.append(selection);
@@ -437,11 +455,18 @@ void CodeEditor::refreshHighlights()
         QTextEdit::ExtraSelection selection;
         selection.cursor = span;
         selection.format.setUnderlineStyle(QTextCharFormat::WaveUnderline);
-        selection.format.setUnderlineColor(
-            diagnostic.severity == 1 ? QColor(QStringLiteral("#f48771"))
-            : diagnostic.severity == 2 ? QColor(QStringLiteral("#e8b93e"))
-            : diagnostic.severity == 3 ? QColor(QStringLiteral("#3794ff"))
-                                       : QColor(QStringLiteral("#888888")));
+        const QColor underline =
+            diagnostic.severity == 1
+                ? (m_colors.diagnosticError.isValid() ? m_colors.diagnosticError
+                                                      : QColor(QStringLiteral("#f48771")))
+            : diagnostic.severity == 2
+                ? (m_colors.diagnosticWarning.isValid() ? m_colors.diagnosticWarning
+                                                        : QColor(QStringLiteral("#e8b93e")))
+            : diagnostic.severity == 3
+                ? (m_colors.diagnosticInfo.isValid() ? m_colors.diagnosticInfo
+                                                     : QColor(QStringLiteral("#3794ff")))
+                : QColor(QStringLiteral("#888888"));
+        selection.format.setUnderlineColor(underline);
         selections.append(selection);
     }
 
@@ -494,16 +519,35 @@ void CodeEditor::lineNumberAreaPaintEvent(QPaintEvent *event)
 
     QFont markerFont = font();
     markerFont.setPointSizeF(qMax(6.0, font().pointSizeF() - 2));
+    QFont activeFont = font();
+    activeFont.setBold(true);
+    const QColor activePen = m_colors.gutterActiveText.isValid() ? m_colors.gutterActiveText
+                                                                  : m_colors.text;
     const int currentLine = textCursor().blockNumber();
 
     while (block.isValid() && top <= event->rect().bottom()) {
         if (block.isVisible() && bottom >= event->rect().top()) {
             const bool isCurrent = blockNumber == currentLine;
-            painter.setFont(font());
-            painter.setPen(isCurrent ? m_colors.text : m_colors.gutterText);
+            painter.setFont(isCurrent ? activeFont : font());
+            painter.setPen(isCurrent ? activePen : m_colors.gutterText);
             painter.drawText(foldMarkerWidth() + 2, top, m_lineNumberArea->width() - foldMarkerWidth() - 6,
                              fontMetrics().height(), Qt::AlignRight,
                              QString::number(blockNumber + 1));
+
+            const int severity = m_diagnosticLines.value(blockNumber, 0);
+            if (severity == 1 || severity == 2) {
+                const QColor dot = severity == 1
+                    ? (m_colors.diagnosticError.isValid() ? m_colors.diagnosticError
+                                                          : QColor(QStringLiteral("#f48771")))
+                    : (m_colors.diagnosticWarning.isValid() ? m_colors.diagnosticWarning
+                                                            : QColor(QStringLiteral("#e2c08d")));
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(dot);
+                painter.drawEllipse(QPointF(foldMarkerWidth() / 2.0,
+                                            top + fontMetrics().height() / 2.0),
+                                    2.5, 2.5);
+                painter.setBrush(Qt::NoBrush);
+            }
 
             if (isFoldStart(block)) {
                 painter.setFont(markerFont);

@@ -40,6 +40,10 @@ pub mod qobject {
         #[qinvokable]
         fn save_theme(&self, theme_json: &QString) -> QString;
 
+        /// Folder the user drops saved themes into.
+        #[qinvokable]
+        fn user_theme_dir(&self) -> QString;
+
         /// Folder the user drops plugin manifests into.
         #[qinvokable]
         fn user_plugin_dir(&self) -> QString;
@@ -370,27 +374,43 @@ fn load_shared_dir(dir: &Path, errors: &mut Vec<String>) -> Vec<Value> {
 }
 
 fn builtin_themes() -> Vec<Value> {
+    // Keep in sync with Themes::fallback() in cpp/Themes.cpp: the core
+    // colours there are identical, and the extra keys below are the values
+    // its derivation produces from them (spelled out here for theme files).
     vec![
         json!({
             "id": "dark",
             "name": "Fast Dark",
             "dark": true,
             "ui": {
-                "background": "#1e1e1e",
-                "foreground": "#cccccc",
-                "accent": "#007acc",
-                "border": "#3c3c3c",
-                "hover": "#2a2d2e",
-                "selection": "#094771",
-                "scrollbar": "#4a4a4a",
-                "codeBackground": "#1e1e1e",
-                "codeForeground": "#d4d4d4"
+                "background": "#191d24",
+                "foreground": "#d8dde4",
+                "accent": "#2f6be0",
+                "border": "#2b323d",
+                "hover": "#232a35",
+                "selection": "#214e7d",
+                "scrollbar": "#424d5e",
+                "codeBackground": "#14181f",
+                "codeForeground": "#d9dfe7",
+                "surface": "#1c2129",
+                "mutedForeground": "#8c9097",
+                "accentForeground": "#ffffff",
+                "success": "#89d185",
+                "warning": "#e2c08d",
+                "error": "#f48771",
+                "danger": "#f48771",
+                "sidebarBackground": "#1c1c1c",
+                "panelBackground": "#1e1e1e",
+                "statusBackground": "#252526",
+                "statusForeground": "#cccccc",
+                "focusRing": "#007acc"
             },
             "editor": {
-                "background": "#1e1e1e",
-                "text": "#d4d4d4",
-                "gutterText": "#858585",
-                "currentLine": "#262626",
+                "background": "#14181f",
+                "text": "#d9dfe7",
+                "gutterBackground": "#14181f",
+                "gutterText": "#8a94a3",
+                "currentLine": "#1b202a",
                 "selection": "#264f78",
                 "keyword": "#c586c0",
                 "builtin": "#4ec9b0",
@@ -400,8 +420,13 @@ fn builtin_themes() -> Vec<Value> {
                 "function": "#dcdcaa",
                 "decorator": "#dcdcaa",
                 "selfName": "#569cd6",
-                "operatorColor": "#d4d4d4",
-                "bracketMatch": "#3a3d41"
+                "operatorColor": "#d9dfe7",
+                "bracketMatch": "#323a47",
+                "searchHighlight": "#6e2f6be0",
+                "diagnosticError": "#f48771",
+                "diagnosticWarning": "#e2c08d",
+                "diagnosticInfo": "#3d8bff",
+                "gutterActiveText": "#d9dfe7"
             }
         }),
         json!({
@@ -409,22 +434,35 @@ fn builtin_themes() -> Vec<Value> {
             "name": "Fast Light",
             "dark": false,
             "ui": {
-                "background": "#f3f3f3",
-                "foreground": "#1f1f1f",
-                "accent": "#0066b8",
-                "border": "#d8d8d8",
-                "hover": "#e8e8e8",
-                "selection": "#0066b8",
-                "scrollbar": "#c2c2c2",
+                "background": "#f6f4ef",
+                "foreground": "#26231f",
+                "accent": "#1f5fd0",
+                "border": "#ddd6c8",
+                "hover": "#ebe7dd",
+                "selection": "#1f5fd0",
+                "scrollbar": "#bfb8a8",
                 "codeBackground": "#ffffff",
-                "codeForeground": "#1f1f1f"
+                "codeForeground": "#26231f",
+                "surface": "#ffffff",
+                "mutedForeground": "#696662",
+                "accentForeground": "#ffffff",
+                "success": "#098658",
+                "warning": "#b06000",
+                "error": "#a31515",
+                "danger": "#a31515",
+                "sidebarBackground": "#f3f3f3",
+                "panelBackground": "#ffffff",
+                "statusBackground": "#ffffff",
+                "statusForeground": "#1f1f1f",
+                "focusRing": "#0066b8"
             },
             "editor": {
                 "background": "#ffffff",
-                "text": "#1f1f1f",
-                "gutterText": "#8a8a8a",
-                "currentLine": "#f0f4f8",
-                "selection": "#add6ff",
+                "text": "#26231f",
+                "gutterBackground": "#f6f4ef",
+                "gutterText": "#6f6a60",
+                "currentLine": "#f1efe8",
+                "selection": "#c3dbfc",
                 "keyword": "#af00db",
                 "builtin": "#267f99",
                 "string": "#a31515",
@@ -432,9 +470,14 @@ fn builtin_themes() -> Vec<Value> {
                 "number": "#098658",
                 "function": "#795e26",
                 "decorator": "#795e26",
-                "selfName": "#0000ff",
-                "operatorColor": "#1f1f1f",
-                "bracketMatch": "#d6e6f7"
+                "selfName": "#2050c8",
+                "operatorColor": "#26231f",
+                "bracketMatch": "#d9e6f7",
+                "searchHighlight": "#5a1f5fd0",
+                "diagnosticError": "#a31515",
+                "diagnosticWarning": "#b06000",
+                "diagnosticInfo": "#1f5fd0",
+                "gutterActiveText": "#26231f"
             }
         }),
     ]
@@ -651,6 +694,10 @@ impl qobject::PluginHost {
             Ok(()) => QString::from(path.to_string_lossy().into_owned().as_str()),
             Err(_) => QString::default(),
         }
+    }
+
+    pub fn user_theme_dir(&self) -> QString {
+        QString::from(user_theme_dir().to_string_lossy().into_owned().as_str())
     }
 
     pub fn user_plugin_dir(&self) -> QString {

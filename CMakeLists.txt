@@ -30,6 +30,7 @@ add_executable(fast-ide
   cpp/main.cpp
   cpp/MainWindow.cpp
   cpp/MainWindow.h
+  cpp/Motion.h
   cpp/CodeEditor.cpp
   cpp/CodeEditor.h
   cpp/CodeHighlighter.cpp

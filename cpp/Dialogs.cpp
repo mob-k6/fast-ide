@@ -28,7 +28,7 @@ SettingsDialog::SettingsDialog(const QString &fontFamily, int fontSize, int tabW
                                const QString &themeId, const QStringList &themeDirectories,
                                const QList<LanguageSpec> &languages,
                                const QHash<QString, QStringList> &overrides, const ThemeSpec &theme,
-                               QWidget *parent)
+                               bool animationsEnabled, QWidget *parent)
     : QDialog(parent)
     , m_themes(themes)
     , m_theme(theme)
@@ -36,7 +36,7 @@ SettingsDialog::SettingsDialog(const QString &fontFamily, int fontSize, int tabW
     , m_overrides(overrides)
 {
     setWindowTitle(QStringLiteral("Editor Settings"));
-    setMinimumWidth(420);
+    setMinimumWidth(520);
 
     m_themeCombo = new QComboBox(this);
     for (const ThemeSpec &theme : themes)
@@ -63,6 +63,10 @@ SettingsDialog::SettingsDialog(const QString &fontFamily, int fontSize, int tabW
     m_wrap = new QCheckBox(QStringLiteral("Wrap long lines"), this);
     m_wrap->setChecked(wordWrap);
 
+    m_animations = new QCheckBox(QStringLiteral("Interface animations"), this);
+    m_animations->setChecked(animationsEnabled);
+    m_animations->setToolTip(QStringLiteral("Short fade/slide transitions for panels (respects FASTIDE_NO_ANIMATIONS)"));
+
     // The theme picker lives here (not on the toolbar) so all appearance
     // options are in one place.
     auto *themeHint = new QLabel(this);
@@ -75,10 +79,13 @@ SettingsDialog::SettingsDialog(const QString &fontFamily, int fontSize, int tabW
         themeHint->setText(QStringLiteral("Custom themes are read from:\n%1")
                                .arg(paths.join(QLatin1Char('\n'))));
     }
+    themeHint->setObjectName(QStringLiteral("HintLabel"));
     themeHint->setWordWrap(true);
     themeHint->setEnabled(false);
 
     auto *form = new QFormLayout;
+    form->setSpacing(12);
+    form->setHorizontalSpacing(16);
     form->addRow(QStringLiteral("Theme"), m_themeCombo);
     form->addRow(QString(), themeHint);
     form->addRow(QStringLiteral("Font"), m_font);
@@ -86,6 +93,7 @@ SettingsDialog::SettingsDialog(const QString &fontFamily, int fontSize, int tabW
     form->addRow(QStringLiteral("Tab width"), m_tabWidth);
     form->addRow(QString(), m_spaces);
     form->addRow(QString(), m_wrap);
+    form->addRow(QString(), m_animations);
 
     m_language = new QComboBox(this);
     for (const LanguageSpec &language : languages)
@@ -96,6 +104,8 @@ SettingsDialog::SettingsDialog(const QString &fontFamily, int fontSize, int tabW
     m_lspCommand = new QLineEdit(this);
 
     auto *commands = new QFormLayout;
+    commands->setSpacing(12);
+    commands->setHorizontalSpacing(16);
     commands->addRow(QStringLiteral("Language"), m_language);
     commands->addRow(QStringLiteral("Build command"), m_buildCommand);
     commands->addRow(QStringLiteral("Run command"), m_runCommand);
@@ -105,6 +115,7 @@ SettingsDialog::SettingsDialog(const QString &fontFamily, int fontSize, int tabW
         QStringLiteral("Placeholders: {file} {dir} {base} {name} {ext} {project} {interpreter}. "
                        "Leave empty to use the language default."),
         this);
+    hint->setObjectName(QStringLiteral("HintLabel"));
     hint->setWordWrap(true);
 
     auto *commandsPage = new QWidget(this);
@@ -131,6 +142,8 @@ SettingsDialog::SettingsDialog(const QString &fontFamily, int fontSize, int tabW
     connect(m_themeCombo, &QComboBox::currentIndexChanged, this, &SettingsDialog::loadThemeColors);
 
     auto *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(16, 16, 16, 16);
+    layout->setSpacing(12);
     layout->addWidget(tabs, 1);
     layout->addWidget(buttons);
 
@@ -173,6 +186,7 @@ int SettingsDialog::fontSize() const { return m_fontSize->value(); }
 int SettingsDialog::tabWidth() const { return m_tabWidth->value(); }
 bool SettingsDialog::useSpaces() const { return m_spaces->isChecked(); }
 bool SettingsDialog::wordWrap() const { return m_wrap->isChecked(); }
+bool SettingsDialog::animationsEnabled() const { return m_animations && m_animations->isChecked(); }
 
 EnvDialog::EnvDialog(const QStringList &interpreters, const QString &projectRoot, const QString &current,
                      QWidget *parent)
@@ -242,12 +256,18 @@ EnvDialog::EnvDialog(const QStringList &interpreters, const QString &projectRoot
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
 
     auto *layout = new QVBoxLayout(this);
-    layout->addWidget(new QLabel(QStringLiteral("Interpreter"), this));
-    layout->addLayout(interpreterRow);
-    layout->addWidget(venvButton);
-    layout->addWidget(new QLabel(QStringLiteral("Packages"), this));
-    layout->addLayout(packageRow);
-    layout->addWidget(requirementsButton);
+    layout->setContentsMargins(16, 16, 16, 16);
+    layout->setSpacing(12);
+    auto *interpreterGroup = new QGroupBox(QStringLiteral("Interpreter"), this);
+    auto *interpreterLayout = new QVBoxLayout(interpreterGroup);
+    interpreterLayout->addLayout(interpreterRow);
+    interpreterLayout->addWidget(venvButton);
+    layout->addWidget(interpreterGroup);
+    auto *packagesGroup = new QGroupBox(QStringLiteral("Packages"), this);
+    auto *packagesLayout = new QVBoxLayout(packagesGroup);
+    packagesLayout->addLayout(packageRow);
+    packagesLayout->addWidget(requirementsButton);
+    layout->addWidget(packagesGroup);
     layout->addWidget(m_status);
     layout->addWidget(m_log, 1);
     layout->addWidget(buttons);
@@ -346,6 +366,7 @@ ProjectDialog::ProjectDialog(const QString &root, const QList<LanguageSpec> &lan
                        "Leave empty to use the language default. Saved to %1.")
             .arg(QDir::toNativeSeparators(configPath)),
         this);
+    hint->setObjectName(QStringLiteral("HintLabel"));
     hint->setWordWrap(true);
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
@@ -412,6 +433,16 @@ const PaletteEntry kPaletteEntries[] = {
     { "scrollbar", "Scrollbar", &ThemeSpec::scrollbar, nullptr },
     { "codeBackground", "Code background", &ThemeSpec::codeBackground, nullptr },
     { "codeForeground", "Code text", &ThemeSpec::codeForeground, nullptr },
+    { "surface", "Raised surface (menus/dialogs)", &ThemeSpec::surface, nullptr },
+    { "mutedForeground", "Muted text", &ThemeSpec::mutedForeground, nullptr },
+    { "sidebarBackground", "Sidebar", &ThemeSpec::sidebarBackground, nullptr },
+    { "panelBackground", "Panel", &ThemeSpec::panelBackground, nullptr },
+    { "statusBackground", "Status bar", &ThemeSpec::statusBackground, nullptr },
+    { "statusForeground", "Status text", &ThemeSpec::statusForeground, nullptr },
+    { "focusRing", "Focus ring", &ThemeSpec::focusRing, nullptr },
+    { "danger", "Danger", &ThemeSpec::danger, nullptr },
+    { "warning", "Warning", &ThemeSpec::warning, nullptr },
+    { "success", "Success", &ThemeSpec::success, nullptr },
     { "editor.background", "Editor background", nullptr, &EditorColors::background },
     { "editor.text", "Editor text", nullptr, &EditorColors::text },
     { "editor.gutter", "Gutter background", nullptr, &EditorColors::gutterBackground },
@@ -428,6 +459,7 @@ const PaletteEntry kPaletteEntries[] = {
     { "editor.selfName", "self / operator", nullptr, &EditorColors::selfName },
     { "editor.operator", "Operators", nullptr, &EditorColors::operatorColor },
     { "editor.bracketMatch", "Bracket match", nullptr, &EditorColors::bracketMatch },
+    { "editor.gutterActive", "Current line number", nullptr, &EditorColors::gutterActiveText },
 };
 
 QColor entryColor(const PaletteEntry &entry, const ThemeSpec &theme)
@@ -445,6 +477,7 @@ void SettingsDialog::buildPalettePage(QTabWidget *tabs)
         QStringLiteral("Change any colour and press OK: the result is saved as a custom theme, "
                        "so the original stays intact."),
         page);
+    note->setObjectName(QStringLiteral("HintLabel"));
     note->setWordWrap(true);
 
     auto addGroup = [this, layout, page](const QString &title, int first, int last) {
@@ -456,7 +489,8 @@ void SettingsDialog::buildPalettePage(QTabWidget *tabs)
             const PaletteEntry &entry = kPaletteEntries[index];
             auto *label = new QLabel(QString::fromLatin1(entry.label), group);
             auto *swatch = new QPushButton(group);
-            swatch->setFixedSize(74, 22);
+            swatch->setObjectName(QStringLiteral("PaletteSwatch"));
+            swatch->setFixedSize(74, 24);
             swatch->setCursor(Qt::PointingHandCursor);
             const QString key = QString::fromLatin1(entry.key);
             m_swatches.insert(key, swatch);
@@ -468,8 +502,8 @@ void SettingsDialog::buildPalettePage(QTabWidget *tabs)
         layout->addWidget(group);
     };
 
-    addGroup(QStringLiteral("Interface"), 0, 9);
-    addGroup(QStringLiteral("Editor"), 9, int(sizeof(kPaletteEntries) / sizeof(kPaletteEntries[0])));
+    addGroup(QStringLiteral("Interface"), 0, 19);
+    addGroup(QStringLiteral("Editor"), 19, int(sizeof(kPaletteEntries) / sizeof(kPaletteEntries[0])));
 
     auto *reset = new QPushButton(QStringLiteral("Reset to saved theme"), page);
     connect(reset, &QPushButton::clicked, this, [this, this_theme = m_theme] {
@@ -542,13 +576,14 @@ CommandPaletteDialog::CommandPaletteDialog(const QList<QAction *> &actions, QWid
     : QDialog(parent)
 {
     setWindowTitle(QStringLiteral("Command Palette"));
-    resize(560, 420);
+    resize(600, 440);
 
     auto *filter = new QLineEdit(this);
     filter->setPlaceholderText(QStringLiteral("Type a command name..."));
     filter->setClearButtonEnabled(true);
 
     m_list = new QListWidget(this);
+    m_list->setIconSize(QSize(16, 16));
     m_list->setFocusPolicy(Qt::StrongFocus);
 
     // Only actions the user can see in a menu, once each.
@@ -605,6 +640,8 @@ void CommandPaletteDialog::applyFilter(const QString &text)
         const QString shortcut = action->shortcut().toString(QKeySequence::PortableText);
         auto *item = new QListWidgetItem(
             shortcut.isEmpty() ? label : QStringLiteral("%1\t%2").arg(label, shortcut), m_list);
+        if (!action->icon().isNull())
+            item->setIcon(action->icon());
         item->setData(Qt::UserRole, QVariant::fromValue<QAction *>(action));
         item->setFlags(item->flags() | Qt::ItemNeverHasChildren);
         if (!action->isEnabled())
@@ -622,6 +659,16 @@ QAction *CommandPaletteDialog::selectedAction() const
 
 namespace
 {
+// Middle-truncate long values (e.g. a 64-char SHA-256) keeping both ends visible.
+QString middleEllipsis(const QString &text, int maxLength = 34)
+{
+    if (text.size() <= maxLength || maxLength < 5)
+        return text;
+    const int head = maxLength / 2;
+    const int tail = maxLength - head - 3;
+    return text.left(head) + QStringLiteral("...") + text.right(tail);
+}
+
 QString safeFileName(const QString &name, const QString &kind)
 {
     QString cleaned;
@@ -716,44 +763,82 @@ MarketplaceDialog::MarketplaceDialog(const QStringList &installedFiles, const QS
         m_installed.insert(file);
 
     setWindowTitle(QStringLiteral("Plugin Marketplace"));
-    resize(640, 460);
+    resize(760, 540);
+    setMinimumSize(560, 400);
 
     m_search = new QLineEdit(this);
     m_search->setPlaceholderText(QStringLiteral("Search plugins..."));
     m_search->setClearButtonEnabled(true);
+    m_search->setAccessibleName(QStringLiteral("Search plugins"));
+
+    m_kindFilter = new QComboBox(this);
+    m_kindFilter->addItem(QStringLiteral("All kinds"));
+    m_kindFilter->addItem(QStringLiteral("Native (.so)"));
+    m_kindFilter->addItem(QStringLiteral("JSON"));
+    m_kindFilter->setToolTip(QStringLiteral("Filter by kind"));
 
     m_list = new QListWidget(this);
+    m_list->setObjectName(QStringLiteral("PluginList"));
+
+    m_count = new QLabel(this);
+    m_count->setObjectName(QStringLiteral("PluginMeta"));
+
+    m_detail = new QLabel(this);
+    m_detail->setWordWrap(true);
+    m_detail->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_detail->setAccessibleName(QStringLiteral("Plugin details"));
 
     m_indexUrl = new QLineEdit(indexUrl, this);
     m_indexUrl->setPlaceholderText(QStringLiteral("Remote index URL (JSON array), e.g. a GitHub raw file"));
 
-    auto *install = new QPushButton(QStringLiteral("Install Selected"), this);
+    m_install = new QPushButton(QStringLiteral("Install Selected"), this);
     auto *close = new QPushButton(QStringLiteral("Close"), this);
 
     connect(m_search, &QLineEdit::textChanged, this, [this](const QString &) { rebuildList(); });
+    connect(m_kindFilter, &QComboBox::currentIndexChanged, this,
+            [this](int) { rebuildList(); });
+    connect(m_list, &QListWidget::currentItemChanged, this,
+            [this](QListWidgetItem *, QListWidgetItem *) { refreshSelection(); });
     connect(m_list, &QListWidget::itemDoubleClicked, this,
-            [this](QListWidgetItem *) { install->click(); });
-    connect(install, &QPushButton::clicked, this, [this] {
+            [this, install = m_install](QListWidgetItem *) {
+                if (install->isEnabled())
+                    install->click();
+            });
+    connect(m_install, &QPushButton::clicked, this, [this] {
         const QListWidgetItem *item = m_list->currentItem();
         if (!item)
             return;
-        const QJsonObject entry = m_entries.value(item->data(Qt::UserRole).toInt()).toObject();
+        const int index = item->data(Qt::UserRole).toInt();
+        if (index < 0 || index >= m_entries.size())
+            return;
+        const QJsonObject entry = m_entries.at(index).toObject();
+        const QString fileName = entryFileName(entry);
+        if (m_installed.contains(fileName))
+            return;
         emit installRequested(entry.value(QStringLiteral("name")).toString(),
                               entry.value(QStringLiteral("kind")).toString(),
                               entry.value(QStringLiteral("url")).toString(),
-                              entryFileName(entry),
-                              entry.value(QStringLiteral("payload")).toString());
+                              fileName,
+                              entry.value(QStringLiteral("payload")).toString(),
+                              entry.value(QStringLiteral("sha256")).toString());
     });
     connect(close, &QPushButton::clicked, this, &QDialog::reject);
 
     auto *buttons = new QHBoxLayout;
-    buttons->addWidget(install);
+    buttons->addWidget(m_install);
     buttons->addStretch(1);
     buttons->addWidget(close);
 
     auto *layout = new QVBoxLayout(this);
-    layout->addWidget(m_search);
+    layout->setContentsMargins(16, 16, 16, 16);
+    layout->setSpacing(12);
+    auto *searchRow = new QHBoxLayout;
+    searchRow->addWidget(m_search, 1);
+    searchRow->addWidget(m_kindFilter);
+    layout->addLayout(searchRow);
     layout->addWidget(m_list, 1);
+    layout->addWidget(m_count);
+    layout->addWidget(m_detail);
     auto *indexRow = new QHBoxLayout;
     indexRow->addWidget(new QLabel(QStringLiteral("Index URL:"), this));
     indexRow->addWidget(m_indexUrl, 1);
@@ -782,6 +867,12 @@ QString MarketplaceDialog::indexUrl() const { return m_indexUrl->text().trimmed(
 QString MarketplaceDialog::entryLabel(const QJsonObject &entry) const
 {
     QString label = entry.value(QStringLiteral("name")).toString();
+    QString version = entry.value(QStringLiteral("version")).toString();
+    if (version.size() > 1 && (version.at(0) == QLatin1Char('v') || version.at(0) == QLatin1Char('V'))
+        && version.at(1).isDigit())
+        version.remove(0, 1);
+    if (!version.isEmpty())
+        label += QStringLiteral(" v%1").arg(version);
     const QString kind = entry.value(QStringLiteral("kind")).toString();
     const QString description = entry.value(QStringLiteral("description")).toString();
     if (!kind.isEmpty())
@@ -793,19 +884,113 @@ QString MarketplaceDialog::entryLabel(const QJsonObject &entry) const
     return label;
 }
 
+void MarketplaceDialog::refreshSelection()
+{
+    QJsonObject entry;
+    if (m_list && m_list->currentItem()) {
+        const int index = m_list->currentItem()->data(Qt::UserRole).toInt();
+        if (index >= 0 && index < m_entries.size())
+            entry = m_entries.at(index).toObject();
+    }
+    if (entry.isEmpty()) {
+        if (m_detail)
+            m_detail->clear();
+        if (m_install) {
+            m_install->setText(QStringLiteral("Install Selected"));
+            m_install->setEnabled(false);
+        }
+        return;
+    }
+
+    const QString fileName = entryFileName(entry);
+    const QString kind = entry.value(QStringLiteral("kind")).toString();
+    const bool native = kind == QLatin1String("so")
+                        || fileName.endsWith(QStringLiteral(".so"), Qt::CaseInsensitive);
+
+    QStringList lines;
+    const QString description = entry.value(QStringLiteral("description")).toString();
+    if (!description.isEmpty())
+        lines.append(description);
+    const QString version = entry.value(QStringLiteral("version")).toString();
+    if (!version.isEmpty())
+        lines.append(QStringLiteral("Version: %1").arg(version));
+    const QString author = entry.value(QStringLiteral("author")).toString();
+    if (!author.isEmpty())
+        lines.append(QStringLiteral("Author: %1").arg(author));
+    const QString license = entry.value(QStringLiteral("license")).toString();
+    if (!license.isEmpty())
+        lines.append(QStringLiteral("License: %1").arg(license));
+    if (!kind.isEmpty() || native) {
+        const QString shownKind = kind.isEmpty() ? QStringLiteral("so") : kind;
+        lines.append(QStringLiteral("Kind: %1%2")
+                         .arg(shownKind, native ? QStringLiteral(" (native code)") : QString()));
+    }
+    if (!fileName.isEmpty())
+        lines.append(QStringLiteral("File: %1").arg(fileName));
+    const QString url = entry.value(QStringLiteral("url")).toString();
+    if (!url.isEmpty())
+        lines.append(QStringLiteral("Download URL: %1").arg(url));
+    const QString sha256 = entry.value(QStringLiteral("sha256")).toString();
+    if (!sha256.isEmpty())
+        lines.append(QStringLiteral("SHA-256: %1").arg(middleEllipsis(sha256)));
+    const QJsonValue sizeValue = entry.value(QStringLiteral("size"));
+    if (!sizeValue.isUndefined() && !sizeValue.isNull()) {
+        const QString sizeText = sizeValue.isDouble()
+                                     ? QString::number(static_cast<qlonglong>(sizeValue.toDouble()))
+                                     : sizeValue.toString();
+        if (!sizeText.isEmpty())
+            lines.append(QStringLiteral("Size: %1").arg(sizeText));
+    }
+
+    if (m_detail)
+        m_detail->setText(lines.join(QLatin1Char('\n')));
+
+    const bool installed = m_installed.contains(fileName);
+    if (m_install) {
+        m_install->setText(installed ? QStringLiteral("Installed")
+                                     : QStringLiteral("Install Selected"));
+        m_install->setEnabled(!installed);
+    }
+}
+
+void MarketplaceDialog::setInstallProgress(int percent)
+{
+    if (!m_install)
+        return;
+    if (percent < 0) {
+        refreshSelection();
+        return;
+    }
+    m_install->setText(QStringLiteral("Downloading\u2026 %1%").arg(qBound(0, percent, 100)));
+    m_install->setEnabled(false);
+}
+
 void MarketplaceDialog::rebuildList()
 {
     const QString filter = m_search->text().trimmed().toLower();
+    const int kindFilter = m_kindFilter ? m_kindFilter->currentIndex() : 0;
     m_list->clear();
+    int shown = 0;
     for (int index = 0; index < m_entries.size(); ++index) {
         const QJsonObject entry = m_entries.at(index).toObject();
+        const QString kind = entry.value(QStringLiteral("kind")).toString();
+        const bool native = kind == QLatin1String("so")
+                            || entryFileName(entry).endsWith(QStringLiteral(".so"), Qt::CaseInsensitive);
+        if (kindFilter == 1 && !native)
+            continue;
+        if (kindFilter == 2 && native)
+            continue;
         const QString label = entryLabel(entry);
         if (!filter.isEmpty() && !label.toLower().contains(filter))
             continue;
+        ++shown;
         auto *item = new QListWidgetItem(label, m_list);
         item->setData(Qt::UserRole, index);
         item->setToolTip(entry.value(QStringLiteral("url")).toString());
     }
+    if (m_count)
+        m_count->setText(QStringLiteral("%1 plugin(s)").arg(shown));
     if (m_list->count() > 0 && !m_list->currentItem())
         m_list->setCurrentRow(0);
+    refreshSelection();
 }

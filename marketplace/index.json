@@ -1,0 +1,22 @@
+[
+  {
+    "name": "Fast Solarized Dark",
+    "kind": "theme",
+    "version": "1.0",
+    "author": "Fast IDE contributors",
+    "license": "MIT",
+    "description": "Warm dark Solarized-inspired theme (ships with the new ui/editor tokens).",
+    "file": "fast-solarized-dark.json",
+    "payload": "{\"id\":\"fast-solarized-dark\",\"name\":\"Fast Solarized Dark\",\"dark\":true,\"ui\":{\"background\":\"#073642\",\"surface\":\"#0b4a5a\",\"foreground\":\"#93a1a1\",\"mutedForeground\":\"#6b7f7f\",\"accent\":\"#268bd2\",\"accentForeground\":\"#ffffff\",\"success\":\"#859900\",\"warning\":\"#b58900\",\"error\":\"#dc322f\",\"border\":\"#14505f\",\"hover\":\"#0d4757\",\"selection\":\"#094b61\",\"scrollbar\":\"#14505f\",\"codeBackground\":\"#073642\",\"codeForeground\":\"#93a1a1\"},\"editor\":{\"background\":\"#073642\",\"text\":\"#93a1a1\",\"gutterText\":\"#586e75\",\"currentLine\":\"#0b4353\",\"selection\":\"#094b61\",\"searchHighlight\":\"#b5890055\",\"keyword\":\"#859900\",\"builtin\":\"#2aa198\",\"string\":\"#2aa198\",\"comment\":\"#586e75\",\"number\":\"#d33682\",\"function\":\"#268bd2\",\"decorator\":\"#268bd2\",\"selfName\":\"#268bd2\",\"operatorColor\":\"#93a1a1\",\"bracketMatch\":\"#14505f\",\"diagnosticError\":\"#dc322f\",\"diagnosticWarning\":\"#b58900\",\"diagnosticInfo\":\"#268bd2\"}}"
+  },
+  {
+    "name": "Zig",
+    "kind": "json",
+    "version": "1.0",
+    "author": "Fast IDE contributors",
+    "license": "MIT",
+    "description": "Zig language: highlighting, build and run via the zig tool.",
+    "file": "zig.json",
+    "payload": "{\"id\":\"zig\",\"name\":\"Zig\",\"extensions\":[\"zig\"],\"commentPrefix\":\"//\",\"blockCommentStart\":\"\",\"blockCommentEnd\":\"\",\"keywords\":[\"addrspace\",\"align\",\"allowzero\",\"and\",\"anyframe\",\"anytype\",\"asm\",\"async\",\"await\",\"break\",\"callconv\",\"catch\",\"comptime\",\"const\",\"continue\",\"defer\",\"else\",\"enum\",\"errdefer\",\"error\",\"export\",\"extern\",\"false\",\"fn\",\"for\",\"if\",\"inline\",\"noalias\",\"noinline\",\"nosuspend\",\"null\",\"opaque\",\"or\",\"orelse\",\"packed\",\"pub\",\"resume\",\"return\",\"struct\",\"suspend\",\"switch\",\"test\",\"threadlocal\",\"true\",\"try\",\"type\",\"undefined\",\"union\",\"unreachable\",\"usingnamespace\",\"var\",\"volatile\",\"while\"],\"builtins\":[\"@import\",\"@panic\",\"@print\"],\"buildCommand\":\"zig build-exe {file} -o {dir}/{base}\",\"runCommand\":\"{dir}/{base}\"}"
+  }
+]

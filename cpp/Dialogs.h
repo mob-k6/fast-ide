@@ -31,7 +31,7 @@ public:
                    bool wordWrap, const QList<ThemeSpec> &themes, const QString &themeId,
                    const QStringList &themeDirectories, const QList<LanguageSpec> &languages,
                    const QHash<QString, QStringList> &overrides, const ThemeSpec &theme,
-                   QWidget *parent = nullptr);
+                   bool animationsEnabled = true, QWidget *parent = nullptr);
 
     QString themeId() const;
     // Theme with every colour the user changed on the Palette page.
@@ -42,6 +42,7 @@ public:
     int tabWidth() const;
     bool useSpaces() const;
     bool wordWrap() const;
+    bool animationsEnabled() const;
     QHash<QString, QStringList> languageOverrides() const;
 
 signals:
@@ -72,6 +73,7 @@ private:
     QSpinBox *m_tabWidth = nullptr;
     QCheckBox *m_spaces = nullptr;
     QCheckBox *m_wrap = nullptr;
+    QCheckBox *m_animations = nullptr;
 };
 
 // Ctrl+Shift+P: search every action in the IDE by name, run it with Enter.
@@ -131,21 +133,27 @@ public:
 
     void addEntries(const QJsonArray &entries);
     void setInstalled(const QString &fileName);
+    void setInstallProgress(int percent); // -1 restores the Install button
     QString indexUrl() const;
 
 signals:
     void installRequested(const QString &name, const QString &kind, const QString &url,
-                          const QString &fileName, const QString &payload);
+                          const QString &fileName, const QString &payload, const QString &sha256);
 
 private:
     void rebuildList();
     QString entryLabel(const QJsonObject &entry) const;
+    void refreshSelection();
 
     QJsonArray m_entries;
     QSet<QString> m_installed;
     QListWidget *m_list = nullptr;
     QLineEdit *m_search = nullptr;
     QLineEdit *m_indexUrl = nullptr;
+    QLabel *m_detail = nullptr;
+    QLabel *m_count = nullptr;
+    QComboBox *m_kindFilter = nullptr;
+    QPushButton *m_install = nullptr;
 };
 
 class PluginsDialog : public QDialog

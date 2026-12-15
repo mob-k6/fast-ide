@@ -34,6 +34,7 @@ class QToolButton;
 class QNetworkAccessManager;
 class QProcess;
 class QTabWidget;
+class QTextBrowser;
 class QTimer;
 class QToolBar;
 class QTreeView;
@@ -60,6 +61,9 @@ private:
     void createBottomPanel();
     void createStatusBar();
     void createFindBar();
+    void createPreview();
+    void togglePreview(bool on);
+    void refreshPreview();
 
     void loadSettings();
     void saveSettings();
@@ -241,6 +245,10 @@ private:
     QAction *m_marketplaceAction = nullptr;
     QAction *m_explorerAction = nullptr;
     QAction *m_panelAction = nullptr;
+    QAction *m_previewAction = nullptr;
+    QTextBrowser *m_preview = nullptr;
+    QDockWidget *m_previewDock = nullptr;
+    QTimer *m_previewTimer = nullptr;
     QAction *m_animationsAction = nullptr;
     QLabel *m_consolePrompt = nullptr;
     bool m_terminalIsPython = false;

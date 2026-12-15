@@ -35,6 +35,8 @@
 #include <QTabWidget>
 #include <QTextBlock>
 #include <QTextCursor>
+#include <QTextBrowser>
+#include <QTextDocument>
 #include <QEasingCurve>
 #include <QPropertyAnimation>
 #include <QTimer>
@@ -166,6 +168,8 @@ MainWindow::MainWindow(QWidget *parent)
         updateWindowTitle();
         updateFindBar();
         updateLanguageActions();
+        if (m_previewDock && m_previewDock->isVisible())
+            refreshPreview();
     });
 
     createActions();
@@ -176,6 +180,7 @@ MainWindow::MainWindow(QWidget *parent)
     createActivityBar();
     createStatusBar();
     createFindBar();
+    createPreview();
 
     connect(&m_runner, &python_ide::Runner::output, this,
             [this](const QString &chunk, bool isError) { appendOutput(chunk, isError); });
@@ -670,6 +675,17 @@ void MainWindow::createActions()
             [this](bool on) { setDockVisible(m_panelDock, on); });
     auto *panelAction = m_panelAction;
 
+    m_previewAction = new QAction(
+        Icons::get({ QStringLiteral("document-preview"), QStringLiteral("text-html") },
+                   QStyle::SP_FileDialogDetailedView),
+        QStringLiteral("Markdown &Preview"), this);
+    m_previewAction->setShortcut(shortcut("Ctrl+Shift+V"));
+    m_previewAction->setCheckable(true);
+    m_previewAction->setToolTip(QStringLiteral("Rendered Markdown/MDX preview (Ctrl+Shift+V)"));
+    connect(m_previewAction, &QAction::triggered, this,
+            [this](bool on) { togglePreview(on); });
+    auto *previewAction = m_previewAction;
+
     auto *aboutAction = new QAction(QStringLiteral("&About Fast IDE"), this);
     connect(aboutAction, &QAction::triggered, this, &MainWindow::showAbout);
 
@@ -730,6 +746,7 @@ void MainWindow::createActions()
     viewMenu->addSeparator();
     viewMenu->addAction(explorerAction);
     viewMenu->addAction(panelAction);
+    viewMenu->addAction(previewAction);
     viewMenu->addAction(wrapAction);
     viewMenu->addAction(animationsAction);
     viewMenu->addMenu(m_themeMenu);
@@ -1291,6 +1308,85 @@ void MainWindow::createFindBar()
     connect(m_replaceAllAction, &QAction::triggered, this, &MainWindow::replaceAllOccurrences);
 }
 
+void MainWindow::createPreview()
+{
+    m_preview = new QTextBrowser(this);
+    m_preview->setObjectName(QStringLiteral("MarkdownPreview"));
+    m_preview->setReadOnly(true);
+    m_preview->setOpenExternalLinks(true);
+    m_preview->setPlaceholderText(
+        QStringLiteral("Open a .md or .mdx file to see its rendered preview here. Edit in the "
+                       "source editor — Ctrl+S saves; the preview follows as you type."));
+
+    m_previewDock = new QDockWidget(QStringLiteral("Preview"), this);
+    m_previewDock->setObjectName(QStringLiteral("MarkdownPreviewDock"));
+    m_previewDock->setWidget(m_preview);
+    m_previewDock->setMinimumWidth(220);
+    addDockWidget(Qt::RightDockWidgetArea, m_previewDock);
+    m_previewDock->hide();
+    connect(m_previewDock, &QDockWidget::visibilityChanged, this, [this](bool visible) {
+        if (m_previewAction && m_previewAction->isChecked() != visible)
+            m_previewAction->setChecked(visible);
+    });
+
+    m_previewTimer = new QTimer(this);
+    m_previewTimer->setSingleShot(true);
+    m_previewTimer->setInterval(300);
+    connect(m_previewTimer, &QTimer::timeout, this, &MainWindow::refreshPreview);
+}
+
+void MainWindow::togglePreview(bool on)
+{
+    if (!m_previewDock)
+        return;
+    m_previewDock->setVisible(on);
+    if (on) {
+        refreshPreview();
+        Motion::fadeIn(m_preview, motionMs(160));
+    }
+}
+
+void MainWindow::refreshPreview()
+{
+    CodeEditor *editor = currentEditor();
+    if (!editor || !m_preview)
+        return;
+    QString source = editor->toPlainText();
+
+    // MDX reader: QTextDocument renders CommonMark, so drop the MDX-only
+    // surface (imports/exports, JSX tags, {expressions}) before rendering.
+    if (const LanguageSpec *language = currentLanguage();
+        language && language->id == QLatin1String("mdx")) {
+        QStringList kept;
+        for (const QString &line : source.split(QLatin1Char('\n'))) {
+            const QString trimmed = line.trimmed();
+            if (trimmed.startsWith(QLatin1String("import "))
+                || trimmed.startsWith(QLatin1String("import{"))
+                || trimmed.startsWith(QLatin1String("export default"))
+                || trimmed.startsWith(QLatin1String("export {")))
+                continue;
+            kept.append(line);
+        }
+        source = kept.join(QLatin1Char('\n'));
+        source.replace(QRegularExpression(QStringLiteral(R"(</?[A-Za-z][\w.]*[^>\n]*>)")),
+                       QStringLiteral(""));
+        source.replace(QRegularExpression(QStringLiteral(R"(\{[^{}]*\})")), QStringLiteral(""));
+    }
+
+    QTextDocument *document = m_preview->document();
+    const QString base = editor->fileName().isEmpty()
+        ? m_projectRoot
+        : QFileInfo(editor->fileName()).absolutePath();
+    document->setBaseUrl(QUrl::fromLocalFile(base.isEmpty() ? QDir::homePath() : base));
+
+    // Keep the reader's place while typing in the source editor.
+    auto *bar = m_preview->verticalScrollBar();
+    const int savedScroll = bar ? bar->value() : 0;
+    document->setMarkdown(source);
+    if (bar)
+        bar->setValue(savedScroll);
+}
+
 CodeEditor *MainWindow::currentEditor() const
 {
     return editorIn(m_tabs->currentWidget());
@@ -1334,6 +1430,8 @@ CodeEditor *MainWindow::createEditor(const QString &path, const QString &text)
             m_syncEditor = editor;
             m_syncTimer->start();
         }
+        if (m_previewTimer && m_previewDock && m_previewDock->isVisible())
+            m_previewTimer->start();
     });
     connect(editor, &CodeEditor::hoverRequested, this, [this, editor](int line, int column) {
         if (!m_lspRunning)
@@ -1571,6 +1669,8 @@ bool MainWindow::saveEditor(CodeEditor *editor, const QString &path)
         return false;
     }
     editor->setFileName(path);
+    if (const LanguageSpec *language = Languages::forFile(m_languages, path))
+        editor->setLanguage(*language);
     editor->document()->setModified(false);
     updateTabTitles();
     updateWindowTitle();

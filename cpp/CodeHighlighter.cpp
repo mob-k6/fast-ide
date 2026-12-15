@@ -46,9 +46,21 @@ void CodeHighlighter::setLanguage(const LanguageSpec &language)
     rebuildRules();
 }
 
+bool CodeHighlighter::isMarkdown() const
+{
+    return m_language.id == QLatin1String("markdown") || m_language.id == QLatin1String("mdx");
+}
+
 void CodeHighlighter::rebuildRules()
 {
     m_rules.clear();
+
+    // Markdown/MDX are highlighted by highlightMarkdownBlock(); the generic
+    // keyword/number rules would only add noise to prose.
+    if (isMarkdown()) {
+        rehighlight();
+        return;
+    }
 
     const QString keywords = wordsPattern(m_language.keywords);
     if (!keywords.isEmpty())
@@ -126,8 +138,116 @@ void CodeHighlighter::applyRules(const QString &text, int from, int to)
     }
 }
 
+void CodeHighlighter::applyMarkdownInline(const QString &text, const QRegularExpression &pattern,
+                                          const QTextCharFormat &format, int capture)
+{
+    auto iterator = pattern.globalMatch(text);
+    while (iterator.hasNext()) {
+        const auto match = iterator.next();
+        const int group = capture > 0 && match.capturedLength(capture) > 0 ? capture : 0;
+        setFormat(match.capturedStart(group), match.capturedLength(group), format);
+    }
+}
+
+void CodeHighlighter::highlightMarkdownBlock(const QString &text)
+{
+    const bool mdx = m_language.id == QLatin1String("mdx");
+    const QString trimmed = text.trimmed();
+    const auto fenceRun = [](const QString &t) {
+        if (t.isEmpty() || (t.at(0) != QLatin1Char('`') && t.at(0) != QLatin1Char('~')))
+            return 0;
+        int count = 0;
+        while (count < t.size() && t.at(count) == t.at(0))
+            ++count;
+        return count >= 3 ? count : 0;
+    };
+
+    QTextCharFormat codeBlock = styled(m_colors.text);
+    codeBlock.setBackground(m_colors.currentLine);
+    QTextCharFormat fence = styled(m_colors.decorator, true);
+    fence.setBackground(m_colors.currentLine);
+
+    // YAML front matter between --- lines at the very top of the file.
+    if (previousBlockState() == InFrontMatter) {
+        if (trimmed == QLatin1String("---") || trimmed == QLatin1String("...")) {
+            setFormat(0, text.length(), styled(m_colors.decorator));
+            setCurrentBlockState(Normal);
+        } else {
+            setFormat(0, text.length(), styled(m_colors.string));
+            setCurrentBlockState(InFrontMatter);
+        }
+        return;
+    }
+    if (currentBlock().blockNumber() == 0 && trimmed == QLatin1String("---")) {
+        setFormat(0, text.length(), styled(m_colors.decorator));
+        setCurrentBlockState(InFrontMatter);
+        return;
+    }
+
+    if (previousBlockState() == InFencedCode) {
+        setFormat(0, text.length(), codeBlock);
+        setCurrentBlockState(fenceRun(trimmed) > 0 ? Normal : InFencedCode);
+        return;
+    }
+    if (fenceRun(trimmed) > 0) {
+        setFormat(0, text.length(), fence);
+        setCurrentBlockState(InFencedCode);
+        return;
+    }
+    setCurrentBlockState(Normal);
+
+    const QTextCharFormat heading = styled(m_colors.keyword, false, true);
+    const QTextCharFormat strong = styled(m_colors.text, false, true);
+    const QTextCharFormat emphasis = styled(m_colors.text, true);
+    QTextCharFormat link = styled(m_colors.builtin);
+    link.setFontUnderline(true);
+    QTextCharFormat inlineCode = styled(m_colors.string);
+    inlineCode.setBackground(m_colors.currentLine);
+
+    // Whole-line structure first; inline passes below overwrite parts of it.
+    applyMarkdownInline(text, QRegularExpression(QStringLiteral(R"(^#{1,6}\s+.*$)")), heading);
+    applyMarkdownInline(text, QRegularExpression(QStringLiteral(R"(^\s*([-*_])(\s*\1){2,}\s*$)")),
+                        styled(m_colors.decorator, true));
+    applyMarkdownInline(text, QRegularExpression(QStringLiteral(R"(^\s*(=+|-+)\s*$)")), heading);
+    applyMarkdownInline(text, QRegularExpression(QStringLiteral(R"(^\s{0,3}>.*$)")),
+                        styled(m_colors.comment, true));
+    applyMarkdownInline(text, QRegularExpression(QStringLiteral(R"(^[\s|:\-]+$)")),
+                        styled(m_colors.comment, true));
+    applyMarkdownInline(text, QRegularExpression(QStringLiteral(R"(^\s*([-*+]|\d{1,9}[.)])\s+)")),
+                        styled(m_colors.decorator, false, true), 1);
+
+    if (mdx && (trimmed.startsWith(QLatin1String("import ")) || trimmed.startsWith(QLatin1String("import{"))
+                || trimmed.startsWith(QLatin1String("export "))))
+        setFormat(0, text.length(), styled(m_colors.decorator, true));
+
+    applyMarkdownInline(text, QRegularExpression(QStringLiteral(R"(\*\*[^*\n]+\*\*|__[^_\n]+__)")), strong);
+    applyMarkdownInline(text, QRegularExpression(QStringLiteral(R"(~~[^~\n]+~~)")),
+                        styled(m_colors.comment, true));
+    applyMarkdownInline(text, QRegularExpression(QStringLiteral(R"(\*[^*\n]+\*|(?<!\w)_[^_\n]+_(?!\w))")),
+                        emphasis);
+    applyMarkdownInline(text, QRegularExpression(QStringLiteral(R"(!?\[[^\]\n]*\]\([^)\n]*\))")), link);
+    applyMarkdownInline(text, QRegularExpression(QStringLiteral(R"(!?\[[^\]\n]*\]\[[^\]\n]*\))")), link);
+    applyMarkdownInline(text, QRegularExpression(QStringLiteral(R"(<!--.*?-->)")), m_comment);
+    if (mdx) {
+        applyMarkdownInline(text, QRegularExpression(QStringLiteral(R"(\{/\*.*?\*/\})")), m_comment);
+        applyMarkdownInline(text, QRegularExpression(QStringLiteral(R"(</?([A-Za-z][\w.]*))")), heading, 1);
+        applyMarkdownInline(text, QRegularExpression(QStringLiteral(R"(([A-Za-z_][\w-]*)\s*=))")),
+                            styled(m_colors.builtin), 1);
+        applyMarkdownInline(text, QRegularExpression(QStringLiteral(R"(\{[^{}]*\}")), styled(m_colors.function));
+    }
+    applyMarkdownInline(text, QRegularExpression(QStringLiteral(R"(<((?:https?://|mailto:)[^\s>]+|[^\s>]+@[^\s>]+)>))")),
+                        link, 1);
+    // Inline code last so nothing inside backticks is recoloured.
+    applyMarkdownInline(text, QRegularExpression(QStringLiteral(R"(``[^`\n]+``|`[^`\n]+`)")), inlineCode);
+}
+
 void CodeHighlighter::highlightBlock(const QString &text)
 {
+    if (isMarkdown()) {
+        highlightMarkdownBlock(text);
+        return;
+    }
+
     QVector<QPair<int, int>> commentSpans;
     QVector<QPair<int, int>> spans;
     int searchFrom = 0;

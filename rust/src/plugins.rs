@@ -146,6 +146,32 @@ fn builtin_languages() -> Vec<Value> {
             "runCommand": "{dir}/{base}",
             "plugin": false,
         }),
+        json!({
+            "id": "markdown",
+            "name": "Markdown",
+            "extensions": ["md", "markdown"],
+            "commentPrefix": "",
+            "blockCommentStart": "<!--",
+            "blockCommentEnd": "-->",
+            "keywords": [],
+            "builtins": [],
+            "buildCommand": "",
+            "runCommand": "",
+            "plugin": false,
+        }),
+        json!({
+            "id": "mdx",
+            "name": "MDX",
+            "extensions": ["mdx"],
+            "commentPrefix": "",
+            "blockCommentStart": "<!--",
+            "blockCommentEnd": "-->",
+            "keywords": [],
+            "builtins": [],
+            "buildCommand": "",
+            "runCommand": "",
+            "plugin": false,
+        }),
     ]
 }
 

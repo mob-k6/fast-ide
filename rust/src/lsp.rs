@@ -89,6 +89,11 @@ pub struct LspRust {
     generation: Arc<Mutex<i64>>,
     pending: Arc<Mutex<HashMap<i64, String>>>,
     versions: Arc<Mutex<HashMap<String, i64>>>,
+    // True once the initialize response arrived and `initialized` was sent.
+    // Strict servers (rust-analyzer) exit if any other message arrives first,
+    // so notifications/requests queue here until then and flush in order.
+    ready: Arc<Mutex<bool>>,
+    queued: Arc<Mutex<Vec<Value>>>,
 }
 
 fn uri_of(path: &str) -> String {
@@ -144,8 +149,14 @@ fn send(stdin: &Arc<Mutex<Option<ChildStdin>>>, message: &Value) {
     }
 }
 
-fn notify(stdin: &Arc<Mutex<Option<ChildStdin>>>, method: &str, params: Value) {
-    send(stdin, &json!({"jsonrpc": "2.0", "method": method, "params": params}));
+fn notify(slots: &LspSlots, method: &str, params: Value) {
+    let message = json!({"jsonrpc": "2.0", "method": method, "params": params});
+    let bypass = method == "initialized" || method == "shutdown" || method == "exit";
+    if !bypass && !*slots.ready.lock().unwrap() {
+        slots.queued.lock().unwrap().push(message);
+        return;
+    }
+    send(&slots.stdin, &message);
 }
 
 fn request(slots: &LspSlots, kind: &str, method: &str, params: Value) -> i64 {
@@ -155,7 +166,12 @@ fn request(slots: &LspSlots, kind: &str, method: &str, params: Value) -> i64 {
         *guard
     };
     slots.pending.lock().unwrap().insert(id, kind.to_string());
-    send(&slots.stdin, &json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+    let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+    if kind != "initialize" && !*slots.ready.lock().unwrap() {
+        slots.queued.lock().unwrap().push(message);
+        return id;
+    }
+    send(&slots.stdin, &message);
     id
 }
 
@@ -166,6 +182,8 @@ struct LspSlots {
     generation: Arc<Mutex<i64>>,
     pending: Arc<Mutex<HashMap<i64, String>>>,
     versions: Arc<Mutex<HashMap<String, i64>>>,
+    ready: Arc<Mutex<bool>>,
+    queued: Arc<Mutex<Vec<Value>>>,
 }
 
 fn read_messages<R: Read + Send + 'static>(
@@ -253,7 +271,12 @@ fn handle(message: &Value, slots: &LspSlots, qt: &CxxQtThread<qobject::LspClient
         let kind = slots.pending.lock().unwrap().remove(&id);
         let Some(kind) = kind else { return };
         if kind == "initialize" {
-            notify(&slots.stdin, "initialized", json!({}));
+            *slots.ready.lock().unwrap() = true;
+            notify(slots, "initialized", json!({}));
+            let queued: Vec<Value> = std::mem::take(&mut *slots.queued.lock().unwrap());
+            for message in &queued {
+                send(&slots.stdin, message);
+            }
             return;
         }
         if let Some(error) = message.get("error") {
@@ -344,11 +367,15 @@ impl qobject::LspClient {
                     generation: self.rust().generation.clone(),
                     pending: self.rust().pending.clone(),
                     versions: self.rust().versions.clone(),
+                    ready: self.rust().ready.clone(),
+                    queued: self.rust().queued.clone(),
                 };
                 *self.rust().child.lock().unwrap() = Some(child);
                 *slots.stdin.lock().unwrap() = stdin;
                 slots.pending.lock().unwrap().clear();
                 slots.versions.lock().unwrap().clear();
+                *slots.ready.lock().unwrap() = false;
+                slots.queued.lock().unwrap().clear();
                 if let Some(stdout) = stdout {
                     read_messages(stdout, slots.clone(), qt.clone());
                 }
@@ -406,11 +433,15 @@ impl qobject::LspClient {
             generation: self.rust().generation.clone(),
             pending: self.rust().pending.clone(),
             versions: self.rust().versions.clone(),
+            ready: self.rust().ready.clone(),
+            queued: self.rust().queued.clone(),
         };
         if slots.stdin.lock().unwrap().is_some() {
-            notify(&slots.stdin, "shutdown", Value::Null);
-            notify(&slots.stdin, "exit", Value::Null);
+            notify(&slots, "shutdown", Value::Null);
+            notify(&slots, "exit", Value::Null);
         }
+        *slots.ready.lock().unwrap() = false;
+        slots.queued.lock().unwrap().clear();
         if let Some(child) = self.rust().child.lock().unwrap().as_mut() {
             let _ = child.kill();
         }
@@ -424,7 +455,7 @@ impl qobject::LspClient {
         }
         self.rust().versions.lock().unwrap().insert(path.clone(), 1);
         let slots = self.slots();
-        notify(&slots.stdin, "textDocument/didOpen", json!({
+        notify(&slots, "textDocument/didOpen", json!({
             "textDocument": {
                 "uri": uri_of(&path),
                 "languageId": language_id(&path),
@@ -442,7 +473,7 @@ impl qobject::LspClient {
         let version = *version;
         drop(versions);
         let slots = self.slots();
-        notify(&slots.stdin, "textDocument/didChange", json!({
+        notify(&slots, "textDocument/didChange", json!({
             "textDocument": {"uri": uri_of(&path), "version": version},
             "contentChanges": [{"text": text.to_string()}]
         }));
@@ -454,7 +485,7 @@ impl qobject::LspClient {
             return;
         }
         let slots = self.slots();
-        notify(&slots.stdin, "textDocument/didClose", json!({
+        notify(&slots, "textDocument/didClose", json!({
             "textDocument": {"uri": uri_of(&path)}
         }));
     }
@@ -486,6 +517,8 @@ impl qobject::LspClient {
             generation: self.rust().generation.clone(),
             pending: self.rust().pending.clone(),
             versions: self.rust().versions.clone(),
+            ready: self.rust().ready.clone(),
+            queued: self.rust().queued.clone(),
         }
     }
 
@@ -518,6 +551,11 @@ impl qobject::LspClient {
             *guard
         };
         self.rust().pending.lock().unwrap().insert(id, kind.to_string());
-        send(&self.rust().stdin, &json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        if !*self.rust().ready.lock().unwrap() {
+            self.rust().queued.lock().unwrap().push(message);
+            return;
+        }
+        send(&self.rust().stdin, &message);
     }
 }

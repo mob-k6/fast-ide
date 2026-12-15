@@ -24,8 +24,12 @@ protected:
     void highlightBlock(const QString &text) override;
 
 private:
-    enum State { Normal = 0, InBlockComment = 1, InTripleString = 2 };
+    enum State { Normal = 0, InBlockComment = 1, InTripleString = 2, InFencedCode = 3, InFrontMatter = 4 };
 
+    bool isMarkdown() const;
+    void highlightMarkdownBlock(const QString &text);
+    void applyMarkdownInline(const QString &text, const QRegularExpression &pattern,
+                             const QTextCharFormat &format, int capture = 0);
     void rebuildRules();
     void applyRules(const QString &text, int from, int to);
     void highlightStrings(const QString &text, int from,

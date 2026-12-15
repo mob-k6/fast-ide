@@ -66,7 +66,8 @@ jobs:
         shell: pwsh
         run: |
           pip install aqtinstall
-          aqt install-qt windows ${{ matrix.qt_arch }} 6.8.0 `
+          # aqt: host=windows, target=desktop, arch=win64_msvc2019_64|win64_msvc2019_arm64
+          aqt install-qt windows desktop 6.8.0 ${{ matrix.qt_arch }} `
             --output "$env:RUNNER_TEMP/qt" `
             --modules Qt6Base Qt6Tools Qt6Svg Qt6NetworkAuth Qt6ImageFormats
           Write-Host "QT_PREFIX=$env:RUNNER_TEMP/qt/6.8.0/${{ matrix.qt_arch }}" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8

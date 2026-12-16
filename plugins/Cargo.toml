@@ -1,0 +1,7 @@
+[workspace]
+resolver = "2"
+members = [
+    "sdk/rust/fastide-plugin",
+    "rust-language",
+    "markdown-designer",
+]
